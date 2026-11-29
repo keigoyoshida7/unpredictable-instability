@@ -26,6 +26,58 @@
 h1.long-title{font-family:Georgia,serif;letter-spacing:.015em;font-size:29px}.instability-readout{display:flex;justify-content:space-between;gap:8px;margin-top:22px;font:9px Georgia,serif;letter-spacing:.05em;color:#9b9b9b}.scan-random{display:block;margin-top:22px}.scan-live{display:block;margin-top:12px;color:#777;font:9px Georgia,serif}
 @media(max-width:760px){h1.long-title{font-size:clamp(16px,4.2vw,23px);letter-spacing:0}.run-status{max-width:126px}.run-status>span{font-size:9px}}
 
+/* Controls stay in normal vertical flow; the panel scrolls rather than shrinking sections. */
+body{position:relative;height:100%;height:100dvh}
+.controls>*{flex-shrink:0}
+.controls section,.panel-actions{min-width:0}
+.controls label{align-items:flex-start;line-height:1.6;margin-bottom:5px}
+.controls label>span{min-width:0}
+.controls output{flex-shrink:0;line-height:1.6}
+.controls input[type=range]{height:24px;margin:0}
+.range-limits{margin-top:2px}
+.toggle-row{flex-wrap:wrap;row-gap:12px}
+.instability-readout{flex-wrap:wrap;row-gap:7px}
+.panel-heading{position:sticky;top:0;z-index:2;min-height:29px;padding-bottom:4px;background:var(--bg)}
+/* The entire lower HUD is one flowing block, separate from canvas annotations. */
+.stage-hud{position:absolute;z-index:4;left:16px;right:0;bottom:12px;display:flex;flex-direction:column;gap:12px;min-width:0;padding-top:16px;background:linear-gradient(transparent,#050505 12px)}
+.stage-actions{display:flex;align-items:center;justify-content:space-between;gap:12px;min-width:0}
+.stage-actions .audio-start{position:static;flex-shrink:1;min-width:0;min-height:36px;margin:0;padding:8px 11px;line-height:1.4}
+.stage-actions .audio-start i{flex-shrink:0}
+.stage-actions .camera-tools{position:static;display:flex;flex-direction:row;gap:5px;flex-shrink:0}
+.stage-actions .camera-tools button{width:34px;height:34px}
+.stage-hud .load-caption{margin:0;font:8px/1.6 var(--mono);letter-spacing:.025em;color:#888;overflow-wrap:anywhere}
+.stage-hud .stage-bottom{position:static;display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px 24px;min-width:0;pointer-events:auto}
+.stage-hud .legend{flex-wrap:wrap;column-gap:18px;row-gap:8px;line-height:1.5}
+.stage-hud .legend>span{white-space:nowrap}
+.stage-hud .instructions{flex-wrap:wrap;gap:8px 12px;margin:0;line-height:1.6}
+.run-status{min-width:0}
+#status-label{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.clock,.status-count{flex-shrink:0}
+.ui-hidden .stage-hud{display:none!important}
+@media(max-width:950px){.stage-hud .instructions{display:none}}
+@media(max-width:760px){
+ .stage-hud{left:0;bottom:12px;gap:10px}
+ .stage-hud .legend{font-size:10px;gap:8px 16px}
+ .masthead{grid-template-columns:minmax(0,1fr) auto;column-gap:12px}
+ .masthead h1.long-title{min-width:0;white-space:normal;line-height:1.2;overflow-wrap:normal}
+ .statusbar .run-status{max-width:110px;min-width:0;flex:1}
+ .controls{scroll-padding-top:34px}
+}
+@media(max-height:520px){.stage-meta{display:none}.stage-hud{gap:8px;bottom:8px}.stage-hud .stage-bottom{display:none}}
+
+/* Recording controls participate in the same wrapping layout. */
+.stage-actions{flex-wrap:wrap;gap:8px}
+.stage-actions .camera-tools{margin-left:auto}
+.record-toggle{display:flex;align-items:center;gap:7px;min-height:36px;padding:8px 10px;border:1px solid #363636;font:10px/1.4 var(--mono);white-space:nowrap;background:#050505e8}
+.record-toggle i{width:6px;height:6px;border:1px solid #aaa;border-radius:50%;flex-shrink:0}
+.record-toggle[aria-pressed=true] i{border-radius:0;background:#ddd;border-color:#ddd}
+.record-toggle[aria-pressed=true]{border-color:#aaa;color:#eee}
+.record-status{margin:0;font:8px/1.7 var(--mono);color:#aaa;overflow-wrap:anywhere}
+.record-panel{display:block;width:100%;margin-top:22px;padding:10px 8px;border:1px solid #3a3a3a;font-size:12px;line-height:1.5;text-align:center}
+.recording-note{margin-top:10px;font-size:10px}
+button:disabled{cursor:default;opacity:.5}
+@media(max-width:760px){.stage-actions .audio-start{font-size:11px;padding:8px}.record-toggle{font-size:9px;padding:8px}.stage-actions{gap:7px}.stage-actions .camera-tools{gap:4px}.stage-actions .camera-tools button{width:30px}}
+
 </style>
   <script type="module">
 // SOURCE: morphology.js
@@ -1531,6 +1583,11 @@ class SynchronizedAudio{
   scanFrame(image,width,height,at){if(this.running)this.node.port.postMessage({type:'image',image,width,height,time:this.origin+at},[image.buffer]);}
   scanPhase(t){return this.scanClock.sample(t).phase;}
   scanRate(t=this.lastClock){return this.scanClock.sample(t).rate;}
+  streamClock(){return this.context.currentTime-this.origin;}
+  recordingStream(){
+    const destination=this.context.createMediaStreamDestination();this.gain.connect(destination);let released=false;
+    return {stream:destination.stream,release:()=>{if(released)return;released=true;this.gain.disconnect(destination);destination.stream.getTracks().forEach(track=>track.stop());}};
+  }
   configureScan(){const at=this.running?this.clock()+this.lead()+.035:0,scan=this.scanClock.configure({at,rate:this.density,random:this.randomScan,seed:this.scanSeed});this.node?.port.postMessage({type:'scan',scan});}
   setRandom(value){this.randomScan=!!value;this.configureScan();}
   // Geometry-event sounds are deliberately absent: every sound comes from the raster field.
@@ -1541,6 +1598,68 @@ class SynchronizedAudio{
   async mute(muted){if(this.gain)this.gain.gain.setTargetAtTime(muted?0:this.volume,this.context.currentTime,.02);}
   clear(){this.node?.port.postMessage({type:'clear'});}
   destroy(){this.running=false;this.context?.close();}
+}
+
+
+// SOURCE: recording.js
+// A clean, natively rendered UHD canvas and the existing synthesis output.
+// Recording uses the AudioContext clock, before physical speaker latency.
+class ArtworkRecorder{
+  constructor(engine,onChange){this.engine=engine;this.onChange=onChange;this.state='idle';this.bytes=0;this.elapsed=0;}
+  static supported(){return typeof MediaRecorder!=='undefined'&&typeof HTMLCanvasElement.prototype.captureStream==='function';}
+  notify(){this.onChange?.({state:this.state,width:this.width,height:this.height,mime:this.media?.mimeType??'',seconds:this.elapsed,bytes:this.bytes});}
+  async start(audio){
+    if(this.state!=='idle')return;
+    if(!ArtworkRecorder.supported())throw new Error('Recording is unavailable in this browser');
+    this.audio=audio;this.media=null;this.state='preparing';this.bytes=0;this.elapsed=0;this.lastPaint=0;this.lastUpdate=0;this.chunks=[];this.error=null;this.seed=this.engine.seed.toString(16).padStart(8,'0');
+    const portrait=innerHeight>innerWidth;this.width=portrait?2160:3840;this.height=portrait?3840:2160;this.notify();
+    try{
+      this.canvas=document.createElement('canvas');this.canvas.width=this.width;this.canvas.height=this.height;this.ctx=this.canvas.getContext('2d',{alpha:false});
+      if(!this.ctx)throw new Error('Recording canvas unavailable');
+      this.engine.recorder=this;this.engine.setCaptureSize(this.width,this.height);
+      await new Promise((resolve,reject)=>{this.ready=resolve;this.readyTimer=setTimeout(()=>reject(new Error('No UHD drawing frame available')),5000);});
+      this.videoStream=this.canvas.captureStream(30);this.tap=audio.recordingStream();this.stream=new MediaStream([...this.videoStream.getVideoTracks(),...this.tap.stream.getAudioTracks()]);
+      const candidates=['video/mp4;codecs=avc1.640033,mp4a.40.2','video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/mp4','video/webm'];
+      for(const mimeType of candidates){if(!MediaRecorder.isTypeSupported(mimeType))continue;try{this.media=new MediaRecorder(this.stream,{mimeType,videoBitsPerSecond:36000000,audioBitsPerSecond:256000});break;}catch{}}
+      if(!this.media)throw new Error('No UHD video encoder available');
+      this.media.ondataavailable=e=>{if(e.data.size){this.chunks.push(e.data);this.bytes+=e.data.size;this.notify();}};
+      this.media.onerror=e=>{this.error=e.error??new Error('Video encoder failed');if(this.media.state!=='inactive')this.stop();};
+      this.media.onstop=()=>this.finish();this.media.start(1000);this.state='recording';this.tickAt=performance.now();this.notify();
+    }catch(error){this.release();this.state='idle';this.notify();throw error;}
+  }
+  setPaused(paused,now=performance.now()){
+    if(!this.media||!['recording','paused'].includes(this.state))return;
+    if(this.state==='recording'){this.elapsed+=Math.max(0,(now-this.tickAt)/1000);this.tickAt=now;}
+    if(paused&&this.media.state==='recording'){this.media.pause();this.state='paused';this.notify();}
+    else if(!paused&&this.media.state==='paused'){this.media.resume();this.state='recording';this.tickAt=now;this.notify();}
+  }
+  update(now){
+    this.setPaused(this.engine.paused||document.hidden,now);
+    if(!['preparing','recording'].includes(this.state)||now-this.lastPaint<1000/30-.5)return;
+    const time=this.audio.streamClock(),frame=this.engine.frameAt(time);
+    if(!frame||frame.canvas.width<2)return;
+    this.lastPaint=now;const c=this.ctx,s=Math.min(this.width/frame.canvas.width,this.height/frame.canvas.height),w=frame.canvas.width*s,h=frame.canvas.height*s,x=(this.width-w)/2,y=(this.height-h)/2;
+    c.setTransform(1,0,0,1,0,0);c.fillStyle='#050505';c.fillRect(0,0,this.width,this.height);c.drawImage(frame.canvas,x,y,w,h);
+    const scanY=y+this.audio.scanPhase(time)*h;c.strokeStyle='#545454';c.lineWidth=.35*this.engine.dpr*s;c.beginPath();c.moveTo(x,scanY);c.lineTo(x+w,scanY);c.stroke();
+    if(this.ready){clearTimeout(this.readyTimer);this.ready();this.ready=null;}
+    if(now-this.lastUpdate>500){this.lastUpdate=now;this.notify();}
+  }
+  stop(){
+    if(!this.media||!['recording','paused'].includes(this.state))return;
+    if(this.state==='recording')this.elapsed+=Math.max(0,(performance.now()-this.tickAt)/1000);
+    this.state='saving';this.notify();this.media.stop();
+  }
+  finish(){
+    const mime=this.media.mimeType||this.chunks[0]?.type||'video/webm',extension=mime.includes('mp4')?'mp4':'webm',blob=new Blob(this.chunks,{type:mime}),error=this.error;
+    this.release();this.state='idle';this.notify();
+    if(blob.size){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`unpredictable-instability-${this.seed}-${this.width}x${this.height}-${new Date().toISOString().replace(/[:.]/g,'-')}.${extension}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+    this.chunks=[];this.onResult?.({error,bytes:blob.size,width:this.width,height:this.height});
+  }
+  release(){
+    clearTimeout(this.readyTimer);this.ready=null;this.videoStream?.getTracks().forEach(t=>t.stop());this.tap?.release();this.tap=null;this.videoStream=null;this.stream=null;
+    if(this.engine.recorder===this){this.engine.recorder=null;this.engine.setCaptureSize(null);}
+    if(this.canvas){this.canvas.width=0;this.canvas.height=0;}this.canvas=null;this.ctx=null;
+  }
 }
 
 
@@ -1586,10 +1705,11 @@ class ArchitectureEngine{
   }
   applyFieldState(){if(!this.instability)return;for(const e of[...this.layout.entities,...(this.base.children??[]).map(c=>c.entity),this.base.entity].filter(Boolean)){e.fieldState=this.instability.state;e.fieldDamage=this.instability.damage;}}
   resize(){
-    const rect=this.canvas.getBoundingClientRect();this.w=Math.max(1,rect.width);this.h=Math.max(1,rect.height);this.dpr=Math.min(window.devicePixelRatio||1,2);
+    const rect=this.canvas.getBoundingClientRect();this.w=Math.max(1,rect.width);this.h=Math.max(1,rect.height);this.dpr=this.captureSize?Math.min(this.captureSize[0]/this.w,this.captureSize[1]/this.h):Math.min(window.devicePixelRatio||1,2);
     for(const canvas of[this.canvas,this.overlay,this.presentation])if(canvas){canvas.width=Math.round(this.w*this.dpr);canvas.height=Math.round(this.h*this.dpr);}this.clearPresentation();
     this.dirty=true;
   }
+  setCaptureSize(width,height){this.captureSize=width?[width,height]:null;this.resize();}
   setParam(name,value){
     this.params[name]=value;
     if(name==='population')this.reset(newSeed());
@@ -1679,6 +1799,7 @@ class ArchitectureEngine{
     if(!document.hidden&&(this.dirty||!this.paused)&&now-(this.lastPaint||0)>=interval-.5){this.render(this.ctx);this.lastPaint=now;this.frame++;this.dirty=false;}
     if(now-this.lastStats>350||this.statsDirty){this.report();this.lastStats=now;}
     this.presentAudioFrame(now);
+    this.recorder?.update(now);
     this.raf=requestAnimationFrame(this.tick);
   }
   report(){
@@ -1740,8 +1861,9 @@ class ArchitectureEngine{
     const sc=this.scanCanvas.getContext('2d',{willReadFrequently:true});sc.imageSmoothingEnabled=true;sc.imageSmoothingQuality='high';sc.drawImage(snapshot,0,0,width,height);const pixels=sc.getImageData(0,0,width,height).data,field=new Float32Array(width*height);
     for(let i=0;i<field.length;i++){const luminance=.2126*pixels[i*4]+.7152*pixels[i*4+1]+.0722*pixels[i*4+2];field[i]=Math.pow(clamp((luminance-5)/90,0,1),.6);}
     this.audio.scanFrame(field,width,height,this.playhead);if(this.frameQueue.at(-1)?.time===this.playhead)this.recycleFrame(this.frameQueue.pop().canvas);
-    this.frameQueue.push({canvas:snapshot,time:this.playhead,parts,projection,motionTime:this.motionTime,warp:this.warp,analysisBlend:this.analysisBlend,loads:new Map(this.chunks.map(c=>[c.entity.id,this.liveGrid(c.entity)]))});if(this.frameQueue.length>12)this.recycleFrame(this.frameQueue.shift().canvas);
+    this.frameQueue.push({canvas:snapshot,time:this.playhead,parts,projection,motionTime:this.motionTime,warp:this.warp,analysisBlend:this.analysisBlend,loads:new Map(this.chunks.map(c=>[c.entity.id,this.liveGrid(c.entity)]))});if(this.frameQueue.length>(this.captureSize?6:12))this.recycleFrame(this.frameQueue.shift().canvas);
   }
+  frameAt(time){let frame=this.currentFrame?.time<=time+.0005?this.currentFrame:null;for(const f of this.frameQueue??[]){if(f.time>time+.0005)break;frame=f;}return frame;}
   presentAudioFrame(now){
     if(!this.presentation||!this.audio?.running||this.paused)return;
     const time=this.audio.clock(now);let next=null;while(this.frameQueue.length&&this.frameQueue[0].time<=time+.0005){if(next)this.recycleFrame(next.canvas);next=this.frameQueue.shift();}
@@ -1814,19 +1936,20 @@ class ArchitectureEngine{
     }
   }
   furniture(){
-    const y=this.h-68,x=this.w>760?26:8,lines=[[[x,y],[x+60,y]]],texts=[{x,y:y-9,text:'0',size:7},{x:x+60,y:y-9,text:'STUDY / NO FINAL STATE',size:7}];
+    const y=this.h-26,x=this.w>760?26:8,lines=[[[x,y],[x+60,y]]],texts=[{x,y:y-9,text:'0',size:7},{x:x+60,y:y-9,text:'STUDY / NO FINAL STATE',size:7}];
     for(let i=0;i<=6;i++)lines.push([[x+i*10,y-2],[x+i*10,y+2]]);
     if(this.w>850&&this.h>480){const xx=24,yy=64,s=.72;for(const e of this.layout.anchors){const X=xx+(e.x+65)*s,Y=yy+(e.y+55)*s,W=e.w*s,D=e.d*s;lines.push([[X,Y],[X+W,Y],[X+W,Y+D],[X,Y+D],[X,Y]],[[X,Y],[X+W,Y+D]]);}texts.push({x:xx,y:yy-10,text:`RULE ${String(this.ruleEpoch).padStart(4,'0')} / GENERATIVE FIELD`,size:7});}
     return{lines,texts};
   }
-  drawFurniture(ctx){
-    if(this.analysisBlend>.3){ctx.fillStyle='#888';ctx.font='9px Georgia,serif';ctx.textAlign='left';ctx.fillText('REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00',18,this.h-76);}
+  drawFurniture(ctx,forExport=false){
+    if(!forExport)return;
+    if(this.analysisBlend>.3){ctx.fillStyle='#888';ctx.font='9px Georgia,serif';ctx.textAlign='left';ctx.fillText('REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00',18,this.h-58);}
     if(!this.params.dimensions)return;const{lines,texts}=this.furniture();ctx.strokeStyle='#555';ctx.lineWidth=.2;ctx.beginPath();for(const line of lines){ctx.moveTo(...line[0]);for(let i=1;i<line.length;i++)ctx.lineTo(...line[i]);}ctx.stroke();ctx.fillStyle='#777';ctx.textAlign='left';ctx.textBaseline='alphabetic';for(const t of texts){ctx.font=`${t.size}px Georgia,serif`;ctx.fillText(t.text,t.x,t.y);}
   }
-  furnitureSVG(){const note=this.analysisBlend>.3?`<text x="18" y="${this.h-76}" fill="#888" font-size="9" font-family="Georgia,serif">REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00</text>`:'';if(!this.params.dimensions)return note;const{lines,texts}=this.furniture();return note+`<g fill="none" stroke="#555" stroke-width=".35"><path d="${lines.map(l=>l.map((p,i)=>`${i?'L':'M'}${p[0]} ${p[1]}`).join('')).join('')}"/></g><g fill="#777" font-family="Georgia,serif">${texts.map(t=>`<text x="${t.x}" y="${t.y}" font-size="${t.size}">${escapeXML(t.text)}</text>`).join('')}</g>`;}
+  furnitureSVG(){const note=this.analysisBlend>.3?`<text x="18" y="${this.h-58}" fill="#888" font-size="9" font-family="Georgia,serif">REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00</text>`:'';if(!this.params.dimensions)return note;const{lines,texts}=this.furniture();return note+`<g fill="none" stroke="#555" stroke-width=".35"><path d="${lines.map(l=>l.map((p,i)=>`${i?'L':'M'}${p[0]} ${p[1]}`).join('')).join('')}"/></g><g fill="#777" font-family="Georgia,serif">${texts.map(t=>`<text x="${t.x}" y="${t.y}" font-size="${t.size}">${escapeXML(t.text)}</text>`).join('')}</g>`;}
   async png(){
     const out=document.createElement('canvas'),ratio=Math.min(4,Math.max(2,3200/this.w));out.width=Math.round(this.w*ratio);out.height=Math.round(this.h*ratio);const ctx=out.getContext('2d',{alpha:false}),previous=this.dpr;this.dpr=ratio;
-    try{if(this.audio?.running&&this.currentFrame){ctx.drawImage(this.currentFrame.canvas,0,0,out.width,out.height);}else if(this.gpu){const canvas=document.createElement('canvas');canvas.width=out.width;canvas.height=out.height;const renderer=new GLArchitectureRenderer(canvas);try{const parts=this.scene(),p=this.projection();this.renderGPU(renderer,parts,p);ctx.drawImage(canvas,0,0);ctx.setTransform(ratio,0,0,ratio,0,0);this.drawLabels(ctx,this.collectLabels(parts,p));this.drawFurniture(ctx);}finally{renderer.destroy();}}else this.renderCPU(ctx,false,this.scene(),this.projection());}finally{this.dpr=previous;}
+    try{if(this.audio?.running&&this.currentFrame){ctx.drawImage(this.currentFrame.canvas,0,0,out.width,out.height);}else if(this.gpu){const canvas=document.createElement('canvas');canvas.width=out.width;canvas.height=out.height;const renderer=new GLArchitectureRenderer(canvas);try{const parts=this.scene(),p=this.projection();this.renderGPU(renderer,parts,p);ctx.drawImage(canvas,0,0);ctx.setTransform(ratio,0,0,ratio,0,0);this.drawLabels(ctx,this.collectLabels(parts,p));this.drawFurniture(ctx,true);}finally{renderer.destroy();}}else this.renderCPU(ctx,false,this.scene(),this.projection());}finally{this.dpr=previous;}
     return await new Promise((resolve,reject)=>out.toBlob(blob=>blob?resolve(blob):reject(new Error('PNG export failed')),'image/png'));
   }
   svg(){
@@ -1849,7 +1972,7 @@ class ArchitectureEngine{
 // SOURCE: app.js
 
 const $=id=>document.getElementById(id);
-let language='ja',engine,lastStats=null,toastTimer,audio=new SynchronizedAudio(),muted=false;
+let language='ja',engine,lastStats=null,toastTimer,audio=new SynchronizedAudio(),muted=false,recorder,recordBusy=false;
 const copy={
   "ja": {
     "title": "unpredictable instability",
@@ -1877,6 +2000,14 @@ const copy={
     "resetCamera": "視点を戻す",
     "regenerate": "新しく生成する",
     "save": "図面を保存",
+    "record": "4K録画・音声付き",
+    "recordStop": "録画を停止・保存",
+    "recordPreparing": "4K録画を準備中…",
+    "recordSaving": "録画を保存中…",
+    "recordNote": "縦 2160×3840 / 横 3840×2160\n音と映像を同時に録画。停止すると保存。",
+    "recordUnavailable": "このブラウザは録画に対応していません。Chromeで開いてください。",
+    "recordFailed": "4K録画を開始できませんでした。Chromeでお試しください。",
+    "recordSaved": "音声付き4K動画を保存しました",
     "drawing": "描画",
     "remaining": "残存",
     "revision": "変更",
@@ -1941,6 +2072,14 @@ const copy={
     "resetCamera": "Reset view",
     "regenerate": "Generate anew",
     "save": "Save drawing",
+    "record": "4K recording with sound",
+    "recordStop": "Stop & save recording",
+    "recordPreparing": "Preparing 4K recording…",
+    "recordSaving": "Saving recording…",
+    "recordNote": "Portrait 2160×3840 / landscape 3840×2160\nRecords picture + sound. Stop to save.",
+    "recordUnavailable": "Recording is unavailable in this browser. Please use Chrome.",
+    "recordFailed": "Unable to start 4K recording. Please try Chrome.",
+    "recordSaved": "4K video with sound saved",
     "drawing": "Drawing",
     "remaining": "Residual",
     "revision": "Revision",
@@ -1990,6 +2129,7 @@ function setLanguage(lang){
   if(lastStats)showStats(lastStats);
   for(const id of ['speed','population','detail','weight','divergence','ferocity','memory','rotation','people','volume','onsets','syncOffset'])$(id).setAttribute('aria-label',t(id));
   updateSoundUI();
+  updateRecordingUI();
   updateViewLabel();
 }
 function showStats(stats){
@@ -1998,6 +2138,7 @@ function showStats(stats){
   $('revision-count').textContent=stats.revisions.toLocaleString('en-US');$('revision-meta').textContent=`BRANCH ${String(stats.revisions).padStart(4,'0')} / MODEL ${(stats.loadRatio??0).toFixed(2)}`;
   $('form-meta').textContent=`FORM / ${stats.form??'MORPHOGENESIS'}`;
   $('instability-state').textContent=(stats.instabilityMode??'seeking').toUpperCase();$('instability-load').textContent=`${(stats.loadRatio??0).toFixed(2)} / 1.00`;
+  $('load-caption').hidden=!stats.analysis;
   $('scan-live').textContent=`${audio.randomScan?'RANDOM · ':''}${audio.scanRate(audio.running?audio.lastClock:stats.time).toFixed(2)} scans/s`;
   const seconds=Math.floor(stats.time);$('elapsed').textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
   $('status-label').textContent=t(stats.paused?'paused':stats.instabilityMode??'running');$('status-dot').classList.toggle('paused',stats.paused);
@@ -2026,6 +2167,27 @@ async function toggleSound(){
   catch(error){console.error(error);audio.destroy();audio=new SynchronizedAudio();toast(t('audioFailed'));}
   finally{$('audio-start').disabled=false;$('sound-toggle').disabled=false;}
 }
+function updateRecordingUI(state=null){
+  const s=state??{state:recordBusy?'preparing':recorder?.state??'idle',width:recorder?.width,height:recorder?.height,mime:recorder?.media?.mimeType,seconds:recorder?.elapsed??0,bytes:recorder?.bytes??0},active=['recording','paused'].includes(s.state),busy=['preparing','saving'].includes(s.state),supported=ArtworkRecorder.supported();
+  for(const id of ['record-toggle','record-panel']){const button=$(id);button.disabled=busy||!supported;button.setAttribute('aria-pressed',String(active));button.title=t(!supported?'recordUnavailable':active?'recordStop':'record');}
+  $('record-toggle').querySelector('span').textContent=busy?'4K …':active?'■ STOP':'4K REC';
+  $('record-panel').textContent=t(s.state==='preparing'?'recordPreparing':s.state==='saving'?'recordSaving':active?'recordStop':'record');
+  const status=$('record-status');status.hidden=s.state==='idle';
+  if(s.state==='preparing'||s.state==='saving')status.textContent=t(s.state==='preparing'?'recordPreparing':'recordSaving');
+  else if(active){const n=Math.floor(s.seconds),clock=`${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`,format=s.mime?.includes('mp4')?'MP4':'WEBM';status.textContent=`${s.state==='paused'?'PAUSED':'REC'} ${clock} · ${s.width}×${s.height} · ${format} · ${(s.bytes/1e6).toFixed(1)} MB`;}
+}
+async function toggleRecording(){
+  if(['recording','paused'].includes(recorder.state)){recorder.stop();return;}
+  if(recordBusy||recorder.state!=='idle')return;
+  recordBusy=true;updateRecordingUI();
+  try{
+    if(!audio.running)await toggleSound();if(!audio.running)throw new Error('Sound unavailable');
+    if(muted){muted=false;await audio.mute(false);updateSoundUI();}
+    if(engine.paused)engine.togglePause();await audio.pause(false);
+    await recorder.start(audio);
+  }catch(error){console.error(error);toast(t('recordFailed'));}
+  finally{recordBusy=false;updateRecordingUI();}
+}
 async function fullscreen(){
   try{if(document.fullscreenElement)await document.exitFullscreen();else if(document.documentElement.requestFullscreen)await document.documentElement.requestFullscreen();else hideUI();}catch{hideUI();}
 }
@@ -2038,6 +2200,7 @@ async function save(type){
 }
 function initialize(){
   engine=new ArchitectureEngine($('drawing'),showStats);
+  recorder=new ArtworkRecorder(engine,updateRecordingUI);recorder.onResult=result=>toast(t(result.error||!result.bytes?'saveFailed':'recordSaved'));
   const requestedSeed=new URLSearchParams(location.search).get('seed');if(requestedSeed&&/^[0-9a-fA-F]{1,8}$/.test(requestedSeed))engine.reset(parseInt(requestedSeed,16));
   if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)engine.togglePause();
   if(window.matchMedia('(max-width: 760px)').matches)panel(false);
@@ -2067,6 +2230,7 @@ function initialize(){
   $('panel-close').addEventListener('click',()=>panel(false));$('panel-open').addEventListener('click',()=>panel(true));
   $('zoom-in').addEventListener('click',()=>engine.zoom(1.3));$('zoom-out').addEventListener('click',()=>engine.zoom(1/1.3));$('fullscreen').addEventListener('click',fullscreen);
   $('save-png').addEventListener('click',()=>save('png'));$('save-svg').addEventListener('click',()=>save('svg'));
+  $('record-toggle').addEventListener('click',toggleRecording);$('record-panel').addEventListener('click',toggleRecording);
   $('about-open').addEventListener('click',()=>$('about-dialog').showModal());$('about-close').addEventListener('click',()=>$('about-dialog').close());
   $('about-dialog').addEventListener('click',event=>{if(event.target===$('about-dialog')){const r=$('about-dialog').getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)$('about-dialog').close();}});
   $('lang-en').addEventListener('click',()=>setLanguage('en'));$('lang-jp').addEventListener('click',()=>setLanguage('ja'));
@@ -2076,7 +2240,7 @@ function initialize(){
     if(key===' '&&e.target.closest('button,a'))return;
     if(key===' '){e.preventDefault();engine.togglePause();}else if(key==='r')regenerate();else if(key==='h')hideUI();else if(key==='f')fullscreen();else if(key==='escape')document.body.classList.remove('ui-hidden');
   });
-  document.addEventListener('visibilitychange',()=>engine.visibility(document.hidden));
+  document.addEventListener('visibilitychange',()=>{recorder.setPaused(document.hidden||engine.paused);engine.visibility(document.hidden);});
   window.addEventListener('pagehide',()=>engine.destroy(),{once:true});
   setLanguage('ja');
 }
@@ -2155,16 +2319,21 @@ try{initialize();}catch(error){
       <div class="panel-actions">
         <button id="regenerate" class="text-action"><span data-t="regenerate">新しく生成する</span><span aria-hidden="true">↻</span></button>
         <div class="export-row"><button id="save-png">PNG</button><button id="save-svg">SVG</button><span data-t="save">図面を保存</span></div>
+        <button id="record-panel" class="record-panel" aria-pressed="false" data-t="record">4K録画・音声付き</button>
+        <p class="panel-note recording-note" data-t="recordNote">縦 2160×3840 / 横 3840×2160<br>音と映像を同時に録画。停止すると保存。</p>
       </div>
       <a class="artist-link" href="https://keigoyoshida.jp" target="_blank" rel="noopener">Keigo Yoshida <span>2026</span></a>
     </aside>
     <div class="stage" id="stage">
       <canvas id="drawing" tabindex="0" role="img" aria-label="描画と変更が続く建築図面。ドラッグで回転、ホイールで拡大、Spaceで一時停止。"></canvas>
       <button id="panel-open" class="panel-open" hidden>Parameters ＋</button>
-      <button id="audio-start" class="audio-start" aria-pressed="false"><i aria-hidden="true"></i><span data-t="soundEnable">音を開始</span></button>
       <div class="stage-meta"><span id="view-label">AXONOMETRIC / CONTINUOUS STUDY</span><span>SEED <b id="seed">—</b></span><span id="form-meta">FORM / MORPHOGENESIS</span><span id="revision-meta">REV. 0000</span></div>
-      <div class="camera-tools" aria-label="Camera controls"><button id="zoom-in" aria-label="拡大">＋</button><button id="zoom-out" aria-label="縮小">−</button><button id="fullscreen" aria-label="全画面">⤢</button></div>
-      <div class="stage-bottom"><div class="legend"><span><i class="legend-new"></i><span data-t="drawing">描画</span></span><span><i class="legend-old"></i><span data-t="remaining">残存</span></span><span><i class="legend-cut"></i><span data-t="revision">変更</span></span></div><div class="instructions"><span>DRAG <em data-t="drag">回転</em></span><span>SCROLL <em data-t="zoom">拡大</em></span><span>SPACE <em data-t="pauseShort">一時停止</em></span><span>H <em data-t="hide">表示を隠す</em></span></div></div>
+      <div class="stage-hud" id="stage-hud">
+        <div class="stage-actions"><button id="audio-start" class="audio-start" aria-pressed="false"><i aria-hidden="true"></i><span data-t="soundEnable">音を開始</span></button><button id="record-toggle" class="record-toggle" aria-pressed="false"><i aria-hidden="true"></i><span>4K REC</span></button><div class="camera-tools" aria-label="Camera controls"><button id="zoom-in" aria-label="拡大">＋</button><button id="zoom-out" aria-label="縮小">−</button><button id="fullscreen" aria-label="全画面">⤢</button></div></div>
+        <p class="record-status" id="record-status" hidden role="status" aria-live="polite"></p>
+        <p class="load-caption" id="load-caption" hidden>REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00</p>
+        <div class="stage-bottom"><div class="legend"><span><i class="legend-new"></i><span data-t="drawing">描画</span></span><span><i class="legend-old"></i><span data-t="remaining">残存</span></span><span><i class="legend-cut"></i><span data-t="revision">変更</span></span></div><div class="instructions"><span>DRAG <em data-t="drag">回転</em></span><span>SCROLL <em data-t="zoom">拡大</em></span><span>SPACE <em data-t="pauseShort">一時停止</em></span><span>H <em data-t="hide">表示を隠す</em></span></div></div>
+      </div>
       <div id="error-message" class="error-message" hidden role="alert"></div>
     </div>
   </main>

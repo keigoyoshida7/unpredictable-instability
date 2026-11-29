@@ -1,6 +1,6 @@
 # unpredictable instability
 
-Keigo Yoshida, 2026. [Open the work](https://keigoyoshida7.github.io/design-unpredictability/).
+Keigo Yoshida, 2026. [Open the work](https://keigoyoshida7.github.io/unpredictable-instability/).
 
 A dense architectural drawing continually de-symmetrizes. Curved courts, folded sections, displaced cusps, saddle roofs, pinched shells, ribbons and twisting strata blend through 32 shape parameters. Four initial site arrangements and fourteen target families mix with seeded variation; they are destinations in a continuing morph, not a fixed slideshow. Floors, walls, stairs, minute joints, partitions, door swings, furniture, counters, service runs, bridge ends and walking routes use the same geometry map.
 
@@ -22,6 +22,16 @@ Random scan speed is switchable. Smooth seeded rate changes use an exact integra
 
 Drag to orbit; Shift-drag to pan; scroll or pinch to zoom. Space pauses, R chooses another seed, H hides the controls and F opens fullscreen. Spatial, plan, section, walker-tracking and load-map sequences continue automatically. PNG and SVG save a moment; vector export includes shaded surfaces and a software depth field. Reduced-motion preferences begin paused.
 
-The published HTML embeds fifteen JavaScript modules and all CSS. It has no external assets, fonts, APIs or keys. WebGL 2 has a Canvas 2D fallback. `npm run check` verifies source syntax. A query such as `?seed=000004d2` selects a repeatable initial scene.
+The published HTML embeds sixteen JavaScript modules and all CSS. It has no external assets, fonts, APIs or keys. WebGL 2 has a Canvas 2D fallback. `npm run check` verifies source syntax. A query such as `?seed=000004d2` selects a repeatable initial scene.
 
 Offline V6 QA covers 120 seconds of evolution, eleven visited form families, all feedback modes, continuing invention during retreat, continuous parameter motion, finite vectors and surfaces, floor planarity, grounded foundations, bridge-end agreement, figure height and lighter figure opacity. It also checks that a longer generated span raises model demand and that composition can reach both 3 and 100 units. The unchanged scan clock and synthesis retain their V5 phase-continuity and 1–10 kHz spectral checks.
+
+Portrait layouts keep parameter sections at their natural height inside a scrollable panel. Sound, camera controls, the load caption and drawing legend share one responsive HUD; diagram-export metadata is kept off the interactive canvas.
+
+## 4K recording with sound
+
+Click **4K REC** to start; **STOP** saves the recording, including the raster sonification. Sound starts and the drawing resumes automatically. Portrait windows produce 2160×3840; landscape windows produce 3840×2160. Orientation is fixed at the start. The architecture is rendered at UHD pixel density during recording, composed into an exact 4K canvas with a proportion-preserving black matte when needed. Buttons and interface captions are excluded. The screen stays interactive.
+
+The recording selects buffered drawing frames against the AudioContext stream clock and taps the same post-volume synthesis signal. It does not copy the speaker-latency-corrected presentation, so hardware audio-output delay and the manual screen timing offset do not shift the file's alignment. The scan cursor uses the same clock. STFT windows and actual video-frame cadence still limit timing resolution. Pausing the drawing or hiding the tab pauses both recording tracks; return and resume to continue.
+
+MediaRecorder requests 30 fps, 36 Mbps picture and 256 kbps audio; actual frame rate depends on the device, geometry and encoder. A supported MP4 encoder is preferred, otherwise WebM is used. The UI reports the selected format, resolution, duration and accumulated size. Recordings remain in browser memory until stopped, so available memory limits duration. There is no microphone, camera, screen-sharing request or external upload. On unsupported browsers the recording controls are disabled.
