@@ -1,73 +1,27 @@
 # unpredictable instability
 
-Keigo Yoshida, 2026.
+Keigo Yoshida, 2026. [Open the work](https://keigoyoshida7.github.io/design-unpredictability/).
 
-https://keigoyoshida7.github.io/design-unpredictability/
+A dense architectural drawing continually de-symmetrizes. Curved courts, folded sections, displaced cusps, saddle roofs, pinched shells, ribbons and twisting strata blend through 32 shape parameters. Four initial site arrangements and fourteen target families mix with seeded variation; they are destinations in a continuing morph, not a fixed slideshow. Floors, walls, stairs, minute joints, partitions, door swings, furniture, counters, service runs, bridge ends and walking routes use the same geometry map.
 
-A dense spatial drawing continually seeks its own instability. Stacked floors,
-spiral stairs, cut walls, minute joints and nonlinear roof fields form a connected
-architectural ensemble. The initial seven wings contain about 310,000 generated
-line segments. The composition range remains 3–100; even three units retain dense
-interiors. At high counts, detail is budgeted to keep the scene manageable.
+The current default has seven connected wings, twenty-four slow walkers and several hundred thousand fine segments. Composition remains adjustable from 3 to 100. High counts use a detail budget. Floors remain horizontal and grounded nodes remain on the ground plane as their footprints change. Slender white lines are combined with shaded floor, wall and roof surfaces, depth-tested visible edges and faint concealed lines. Trees have branching trunks, fine twigs and irregular foliated crowns. Water has a detailed shore, bank contours, ripples and fine hatching; survey contours surround the waterside. Figures have one spherical head, rounded body volumes and restrained opacity.
 
-A shared projective deformation moves floors, frames, bridges and circulation
-together. Ground anchors remain fixed. Horizontal floors remain planar and their
-straight lines remain straight. Curved roofs and helical stairs provide nonlinear
-geometry. Twenty-four refined figures walk at 0.42–0.69 m/s relative to their
-routes, with single spherical heads and softly shaded body volumes.
+## Invention leads; structural correction follows
 
-## Instability as a process
+The generator changes plan curvature, taper, span, shell relief, section height and floor stacking. Lateral translation is not a creative or failure driver. A reduced member model follows changing tributary area, arc length, span and curvature. An overload must persist briefly before a member is shown as rupturing. A delayed partial retreat responds to the recent shape and the critical member's sensitivity. The next shape continues developing throughout the correction. It never resets the entire design to a neutral box.
 
-The drawing begins with zero global deformation. A seeded controller explores
-twist, shear, anisotropy, projective convergence, drift and changing storey height.
-It evaluates a reduced nominal gravity model as the form changes. When the model
-ratio exceeds 1.02, a critical member is represented as rupturing. The deformation
-returns smoothly towards a recently accepted state, then branches in another
-direction. The camera occasionally approaches that event. The model's live demand
-also drives the optional load map.
-
-This is an artistic reduced model, **not finite element analysis or a real
-fracture simulation**. It uses nominal axial/bending interaction, a span-squared
-beam demand, transformed tributary-area estimates and a calibrated drift-moment
-factor. Assumptions include E = 200 GPa, Fy = 235 MPa / 1.8, gravity loads 7 kPa
-and 1.8 kPa, 420 mm box columns with 20 mm walls, and nominal 500 mm I beams.
-The drift factor of 0.09 is a model calibration, not an engineering design rule.
-
-The connectivity graph checks attachment to foundations; connectivity alone does
-not establish stability. Connections, shear-wall stiffness, torsion, lateral
-loads, wind, earthquakes, soil, foundations, fabrication, egress and code
-compliance are not verified. The drawings include deliberately unstable states
-and do not establish that any state can be constructed safely.
+This is an artistic reduced model, **not finite element analysis, actual fracture simulation or verification of constructability**. Assumptions include E = 200 GPa, Fy = 235 MPa / 1.8, gravity loads of 7 kPa and 1.8 kPa, nominal 420 mm box columns with 20 mm walls and 500 mm I beams. A calibrated drift-moment coefficient of 0.012 is part of the visual model, not an engineering rule. The high-demand member set plus stratified samples is capped at 1,500 evaluations per model update. The load map estimates individual displayed segments and is illustrative. Support connectivity alone does not establish stability. Connections, shell buckling, lateral stiffness, torsion, wind, earthquakes, soil, foundations, fabrication, egress and code compliance are unverified. The drawings deliberately include unstable states.
 
 ## Sonification
 
-Click Enable sound. The displayed raster is scanned from top to bottom, with
-horizontal position mapped to 1,000–10,000 Hz. Luminance controls amplitude.
-Phase-coherent inverse STFT uses 2,048-sample windows and 128-sample hops at 48 kHz.
-There are no independent random notes, impact samples or footsteps.
+Click Enable sound. The displayed raster is scanned top to bottom; horizontal position maps to 1,000–10,000 Hz and luminance controls amplitude. Inverse STFT uses 2,048-sample windows with 128-sample hops at 48 kHz. There are no independent random notes, impact samples or footsteps. Surface tones, landscape and people participate because all sound comes from the displayed drawing.
 
-Random scan speed can be switched on or off. Seeded random speed targets are
-joined by smooth curves; their exact integral defines scan phase. The same clock
-runs in AudioWorklet and the visible cursor, and parameter changes preserve phase.
-Corresponding drawing frames are buffered against the audio output timestamp.
-Transform windows, display refresh and hardware latency limit physical precision.
-AudioWorklet requires a secure supported browser and a user gesture.
+Random scan speed is switchable. Smooth seeded rate changes use an exact integrated phase clock shared between AudioWorklet and the visible cursor. Drawing frames are buffered against audio output time. Transform windows, screen refresh and hardware latency limit physical synchronization precision. A secure supported browser and a user gesture are required for sound.
 
-## Controls and source
+## Controls and validation
 
-Drag to orbit; Shift-drag to pan; scroll or pinch to zoom. Space pauses, R starts
-another seed, H hides the interface and F enters fullscreen. Parameters include
-composition, detail, hairline width, instability drive, branch freedom, residual
-traces, camera, people, load display and scan speed. Spatial, plan and section
-views can be selected manually or sequenced automatically. PNG and SVG save a
-moment. Reduced-motion preferences begin paused.
+Drag to orbit; Shift-drag to pan; scroll or pinch to zoom. Space pauses, R chooses another seed, H hides the controls and F opens fullscreen. Spatial, plan, section, walker-tracking and load-map sequences continue automatically. PNG and SVG save a moment; vector export includes shaded surfaces and a software depth field. Reduced-motion preferences begin paused.
 
-The site is buildless HTML/CSS/JavaScript, with WebGL 2 and a Canvas 2D fallback.
-There are no external assets, fonts, APIs or keys. The published index.html
-contains all thirteen modules and styles. npm run check verifies module syntax.
-An optional query such as ?seed=1234abcd selects a repeatable initial scene.
+The published HTML embeds fifteen JavaScript modules and all CSS. It has no external assets, fonts, APIs or keys. WebGL 2 has a Canvas 2D fallback. `npm run check` verifies source syntax. A query such as `?seed=000004d2` selects a repeatable initial scene.
 
-Offline QA covers millions of finite geometry segments, support connectivity,
-shared deformation, fixed ground points, planar floors, rollback and branching,
-slow figure proportions, spherical heads, random-clock integration, phase
-continuity, UI/worklet agreement, spectral bounds and dense SVG exports.
+Offline V6 QA covers 120 seconds of evolution, eleven visited form families, all feedback modes, continuing invention during retreat, continuous parameter motion, finite vectors and surfaces, floor planarity, grounded foundations, bridge-end agreement, figure height and lighter figure opacity. It also checks that a longer generated span raises model demand and that composition can reach both 3 and 100 units. The unchanged scan clock and synthesis retain their V5 phase-continuity and 1–10 kHz spectral checks.
