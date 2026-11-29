@@ -78,6 +78,9 @@ body{position:relative;height:100%;height:100dvh}
 button:disabled{cursor:default;opacity:.5}
 @media(max-width:760px){.stage-actions .audio-start{font-size:11px;padding:8px}.record-toggle{font-size:9px;padding:8px}.stage-actions{gap:7px}.stage-actions .camera-tools{gap:4px}.stage-actions .camera-tools button{width:30px}}
 
+.panel-heading{box-shadow:0 -16px 0 var(--bg)}
+.record-download{align-self:flex-start;font:10px/1.7 var(--serif);border-bottom:1px solid #666;max-width:100%;overflow-wrap:anywhere}
+
 </style>
   <script type="module">
 // SOURCE: morphology.js
@@ -1514,6 +1517,7 @@ class ScanProcessor extends AudioWorkletProcessor{
    if(m.type==='image'){if(m.image.length===m.width*m.height){this.frames.push(m);this.frames.sort((a,b)=>a.time-b.time);if(this.frames.length>18)this.frames.shift();}}
    else if(m.type==='config'){if(Number.isFinite(m.origin))this.origin=m.origin;if(Number.isFinite(m.rate)){this.rate=m.rate;this.scanClock.reset({rate:m.rate,random:false,seed:1});}if(m.scan){if(m.scanReset)this.scanClock.reset(m.scan);this.scanClock.configure(m.scan);}}
    else if(m.type==='scan')this.scanClock.configure(m.scan);
+   else if(m.type==='hold'){this.held=m.paused;this.ring.fill(0);if(Number.isFinite(m.origin)){const shift=m.origin-this.origin;for(const f of this.frames)f.time+=shift;this.origin=m.origin;}}
    else if(m.type==='clear'){this.frames=[];this.ring.fill(0);}
   };
  }
@@ -1549,6 +1553,7 @@ class ScanProcessor extends AudioWorkletProcessor{
   for(let j=0;j<this.N;j++)this.ring[(this.cursor+j)&this.mask]+=this.re[j]*this.window[j]/normalization;
  }
  process(inputs,outputs){const output=outputs[0],L=output[0],R=output[1]||L;
+  if(this.held){L.fill(0);if(R!==L)R.fill(0);return true;}
   for(let i=0;i<L.length;i++){
    if(this.hop===0)this.synthesize(currentTime+i/sampleRate);
    const sample=this.ring[this.cursor];this.ring[this.cursor]=0;L[i]=sample;R[i]=sample;
@@ -1571,10 +1576,10 @@ class SynchronizedAudio{
     }
     await this.context.resume();this.reanchor(timelineNow);this.running=true;
   }
-  reanchor(now){this.origin=this.context.currentTime-now;this.lastClock=now;this.resumeAt=performance.now();this.scanClock.reset({rate:this.density,random:this.randomScan,seed:this.scanSeed});const scan=this.scanClock.configure({at:0,rate:this.density,random:this.randomScan,seed:this.scanSeed,cycles:0,initialRate:this.density});this.node?.port.postMessage({type:'config',origin:this.origin,scanReset:true,scan});}
+  reanchor(now){this.origin=this.context.currentTime-now;this.lastClock=now;if(this.softPaused)this.holdAt=this.context.currentTime;this.resumeAt=performance.now();this.scanClock.reset({rate:this.density,random:this.randomScan,seed:this.scanSeed});const scan=this.scanClock.configure({at:0,rate:this.density,random:this.randomScan,seed:this.scanSeed,cycles:0,initialRate:this.density});this.node?.port.postMessage({type:'config',origin:this.origin,scanReset:true,scan});}
   lead(){return this.running?Math.max(.1,this.context.currentTime-(this.origin+this.lastClock)+.05):.1;}
   clock(now=performance.now()){
-    if(!this.running||this.context.state!=='running')return this.lastClock;
+    if(!this.running||this.context.state!=='running'||this.softPaused)return this.lastClock;
     const stamp=this.context.getOutputTimestamp?.();let t;
     if(stamp&&stamp.performanceTime>=this.resumeAt&&stamp.performanceTime>0)t=stamp.contextTime+(now-stamp.performanceTime)/1000;
     else t=this.context.currentTime-(this.context.outputLatency??this.context.baseLatency??0);
@@ -1583,10 +1588,10 @@ class SynchronizedAudio{
   scanFrame(image,width,height,at){if(this.running)this.node.port.postMessage({type:'image',image,width,height,time:this.origin+at},[image.buffer]);}
   scanPhase(t){return this.scanClock.sample(t).phase;}
   scanRate(t=this.lastClock){return this.scanClock.sample(t).rate;}
-  streamClock(){return this.context.currentTime-this.origin;}
+  streamClock(){return (this.softPaused?this.holdAt:this.context.currentTime)-this.origin;}
   recordingStream(){
-    const destination=this.context.createMediaStreamDestination();this.gain.connect(destination);let released=false;
-    return {stream:destination.stream,release:()=>{if(released)return;released=true;this.gain.disconnect(destination);destination.stream.getTracks().forEach(track=>track.stop());}};
+    const destination=this.context.createMediaStreamDestination();this.gain.connect(destination);this.recordingTaps=(this.recordingTaps??0)+1;let released=false;
+    return {stream:destination.stream,release:()=>{if(released)return;released=true;this.recordingTaps--;this.gain.disconnect(destination);destination.stream.getTracks().forEach(track=>track.stop());}};
   }
   configureScan(){const at=this.running?this.clock()+this.lead()+.035:0,scan=this.scanClock.configure({at,rate:this.density,random:this.randomScan,seed:this.scanSeed});this.node?.port.postMessage({type:'scan',scan});}
   setRandom(value){this.randomScan=!!value;this.configureScan();}
@@ -1594,7 +1599,19 @@ class SynchronizedAudio{
   revision(){}rupture(){}footstep(){}
   setVolume(v){this.volume=v;if(this.gain)this.gain.gain.setTargetAtTime(v,this.context.currentTime,.02);}
   setDensity(v){this.density=v;this.configureScan();}
-  async pause(paused){if(!this.context)return;if(paused){this.lastClock=this.clock();await this.context.suspend();}else if(this.running){await this.context.resume();this.resumeAt=performance.now();}}
+  async pause(paused){
+    if(!this.context)return;
+    if(paused){
+      if(this.softPaused)return;this.lastClock=this.clock();
+      // MediaRecorder needs a continuously advancing source timestamp. Silence and
+      // hold synthesis while the recorder pauses, instead of suspending its clock.
+      if(this.recordingTaps){this.holdAt=this.context.currentTime;this.softPaused=true;this.node.port.postMessage({type:'hold',paused:true});}
+      else await this.context.suspend();
+    }else if(this.running){
+      if(this.softPaused){this.origin+=this.context.currentTime-this.holdAt;this.softPaused=false;this.node.port.postMessage({type:'hold',paused:false,origin:this.origin});}
+      await this.context.resume();this.resumeAt=performance.now();
+    }
+  }
   async mute(muted){if(this.gain)this.gain.gain.setTargetAtTime(muted?0:this.volume,this.context.currentTime,.02);}
   clear(){this.node?.port.postMessage({type:'clear'});}
   destroy(){this.running=false;this.context?.close();}
@@ -1652,8 +1669,10 @@ class ArtworkRecorder{
   finish(){
     const mime=this.media.mimeType||this.chunks[0]?.type||'video/webm',extension=mime.includes('mp4')?'mp4':'webm',blob=new Blob(this.chunks,{type:mime}),error=this.error;
     this.release();this.state='idle';this.notify();
-    if(blob.size){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`unpredictable-instability-${this.seed}-${this.width}x${this.height}-${new Date().toISOString().replace(/[:.]/g,'-')}.${extension}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-    this.chunks=[];this.onResult?.({error,bytes:blob.size,width:this.width,height:this.height});
+    if(this.downloadURL)URL.revokeObjectURL(this.downloadURL);this.downloadURL=blob.size?URL.createObjectURL(blob):null;
+    const filename=`unpredictable-instability-${this.seed}-${this.width}x${this.height}-${new Date().toISOString().replace(/[:.]/g,'-')}.${extension}`;
+    this.chunks=[];this.onResult?.({error,bytes:blob.size,width:this.width,height:this.height,url:this.downloadURL,filename});
+    if(blob.size){const a=document.createElement('a');a.href=this.downloadURL;a.download=filename;a.click();}
   }
   release(){
     clearTimeout(this.readyTimer);this.ready=null;this.videoStream?.getTracks().forEach(t=>t.stop());this.tap?.release();this.tap=null;this.videoStream=null;this.stream=null;
@@ -2007,7 +2026,8 @@ const copy={
     "recordNote": "縦 2160×3840 / 横 3840×2160\n音と映像を同時に録画。停止すると保存。",
     "recordUnavailable": "このブラウザは録画に対応していません。Chromeで開いてください。",
     "recordFailed": "4K録画を開始できませんでした。Chromeでお試しください。",
-    "recordSaved": "音声付き4K動画を保存しました",
+    "recordSaved": "音声付き4K動画を書き出しました",
+    "recordDownload": "4K動画をダウンロード ↓",
     "drawing": "描画",
     "remaining": "残存",
     "revision": "変更",
@@ -2079,7 +2099,8 @@ const copy={
     "recordNote": "Portrait 2160×3840 / landscape 3840×2160\nRecords picture + sound. Stop to save.",
     "recordUnavailable": "Recording is unavailable in this browser. Please use Chrome.",
     "recordFailed": "Unable to start 4K recording. Please try Chrome.",
-    "recordSaved": "4K video with sound saved",
+    "recordSaved": "4K video with sound ready",
+    "recordDownload": "Download 4K video ↓",
     "drawing": "Drawing",
     "remaining": "Residual",
     "revision": "Revision",
@@ -2173,6 +2194,7 @@ function updateRecordingUI(state=null){
   $('record-toggle').querySelector('span').textContent=busy?'4K …':active?'■ STOP':'4K REC';
   $('record-panel').textContent=t(s.state==='preparing'?'recordPreparing':s.state==='saving'?'recordSaving':active?'recordStop':'record');
   const status=$('record-status');status.hidden=s.state==='idle';
+  $('record-download').hidden=s.state!=='idle'||!$('record-download').getAttribute('href');
   if(s.state==='preparing'||s.state==='saving')status.textContent=t(s.state==='preparing'?'recordPreparing':'recordSaving');
   else if(active){const n=Math.floor(s.seconds),clock=`${String(Math.floor(n/60)).padStart(2,'0')}:${String(n%60).padStart(2,'0')}`,format=s.mime?.includes('mp4')?'MP4':'WEBM';status.textContent=`${s.state==='paused'?'PAUSED':'REC'} ${clock} · ${s.width}×${s.height} · ${format} · ${(s.bytes/1e6).toFixed(1)} MB`;}
 }
@@ -2200,7 +2222,7 @@ async function save(type){
 }
 function initialize(){
   engine=new ArchitectureEngine($('drawing'),showStats);
-  recorder=new ArtworkRecorder(engine,updateRecordingUI);recorder.onResult=result=>toast(t(result.error||!result.bytes?'saveFailed':'recordSaved'));
+  recorder=new ArtworkRecorder(engine,updateRecordingUI);recorder.onResult=result=>{if(result.url){const link=$('record-download');link.href=result.url;link.download=result.filename;link.hidden=false;}toast(t(result.error||!result.bytes?'saveFailed':'recordSaved'));};
   const requestedSeed=new URLSearchParams(location.search).get('seed');if(requestedSeed&&/^[0-9a-fA-F]{1,8}$/.test(requestedSeed))engine.reset(parseInt(requestedSeed,16));
   if(window.matchMedia('(prefers-reduced-motion: reduce)').matches)engine.togglePause();
   if(window.matchMedia('(max-width: 760px)').matches)panel(false);
@@ -2331,6 +2353,7 @@ try{initialize();}catch(error){
       <div class="stage-hud" id="stage-hud">
         <div class="stage-actions"><button id="audio-start" class="audio-start" aria-pressed="false"><i aria-hidden="true"></i><span data-t="soundEnable">音を開始</span></button><button id="record-toggle" class="record-toggle" aria-pressed="false"><i aria-hidden="true"></i><span>4K REC</span></button><div class="camera-tools" aria-label="Camera controls"><button id="zoom-in" aria-label="拡大">＋</button><button id="zoom-out" aria-label="縮小">−</button><button id="fullscreen" aria-label="全画面">⤢</button></div></div>
         <p class="record-status" id="record-status" hidden role="status" aria-live="polite"></p>
+        <a class="record-download" id="record-download" hidden download data-t="recordDownload">4K動画をダウンロード ↓</a>
         <p class="load-caption" id="load-caption" hidden>REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00</p>
         <div class="stage-bottom"><div class="legend"><span><i class="legend-new"></i><span data-t="drawing">描画</span></span><span><i class="legend-old"></i><span data-t="remaining">残存</span></span><span><i class="legend-cut"></i><span data-t="revision">変更</span></span></div><div class="instructions"><span>DRAG <em data-t="drag">回転</em></span><span>SCROLL <em data-t="zoom">拡大</em></span><span>SPACE <em data-t="pauseShort">一時停止</em></span><span>H <em data-t="hide">表示を隠す</em></span></div></div>
       </div>
