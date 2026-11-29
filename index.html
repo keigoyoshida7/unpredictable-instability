@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#050505">
-  <meta name="description" content="設計予測不能化 — 基礎へ連なる極細の線、特異点に着想した曲面、歩く人。図面を上から下へ走査し、1〜10kHzの音へ変換し続ける。Keigo Yoshida, 2026.">
-  <title>設計予測不能化 — Keigo Yoshida</title>
+  <meta name="description" content="unpredictable instability — 高密度の建築図面が安定から不安定へmorphingし、モデルの限界で破断と後退を繰り返す。Keigo Yoshida, 2026.">
+  <title>unpredictable instability — Keigo Yoshida</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%23050505' d='M0 0h32v32H0z'/%3E%3Cpath d='M5 25V13l10-6 12 7v11L15 18 5 25m10-7V7M5 13l12 7 10-6M10 22v-6m5 3v5m5-2v-5' fill='none' stroke='%23eee' stroke-width='.6'/%3E%3C/svg%3E">
   <style>
 :root{color-scheme:dark;--bg:#050505;--fg:#d6d6d6;--sub:#929292;--line:#292929;--serif:"Hiragino Mincho ProN","Yu Mincho",YuMincho,Georgia,serif;--mono:"SFMono-Regular",Consolas,monospace;--header:94px;--footer:48px;--left:274px}
@@ -23,8 +23,52 @@
 .view-toggles{margin-top:0;gap:12px}.view-toggles .toggle{font-size:10px}.view-toggles+.range-label{margin-top:22px}
 @media(max-width:760px){.audio-start{left:0;bottom:102px;font-size:11px;padding:9px 10px}#audio-status{display:none}.status-count{font-size:8px}}
 
+h1.long-title{font-family:Georgia,serif;letter-spacing:.015em;font-size:29px}.instability-readout{display:flex;justify-content:space-between;gap:8px;margin-top:22px;font:9px Georgia,serif;letter-spacing:.05em;color:#9b9b9b}.scan-random{display:block;margin-top:22px}.scan-live{display:block;margin-top:12px;color:#777;font:9px Georgia,serif}
+@media(max-width:760px){h1.long-title{font-size:clamp(16px,4.2vw,23px);letter-spacing:0}.run-status{max-width:126px}.run-status>span{font-size:9px}}
+
 </style>
   <script type="module">
+// SOURCE: morphology.js
+// Shared projective deformation. Every connected member uses the same map.
+// Horizontal storeys stay planar, straight members stay straight within a storey.
+function morphFieldPoint(p,time,gain=1,radius=60,phase=0,state=null){
+  const [x,y,z]=p,t=time+phase*11,g=Math.max(0,z)/(12+Math.max(0,z)),a=Math.max(0,Math.min(1.6,gain)),R=Math.max(20,radius);
+  const q=state??[a*(.52*Math.sin(t*.131)+.23*Math.sin(t*.073+.8)),a*.22*Math.sin(t*.097+1.4),a*.18*Math.cos(t*.119+.5),a*.23*Math.sin(t*.089+.6),a*.20*Math.sin(t*.071+.3),a*.20*Math.cos(t*.083+.7),a*(.09*Math.sin(t*.113)+.045*Math.sin(t*.057+.4)),a*.09*Math.cos(t*.107+.7),a*.075*Math.sin(t*.091),0,0,0];
+  const theta=g*q[0]+g*g*q[10],c=Math.cos(theta),s=Math.sin(theta),X=x*(1+g*q[1])+y*g*q[3],Y=y*(1+g*q[2]),denominator=1+g*(q[4]*x/R+q[5]*y/R);
+  return[(X*c-Y*s)/denominator+g*R*q[6]+g*g*R*q[11],(X*s+Y*c)/denominator+g*R*q[7],z*(1+q[8]+g*q[9])];
+}
+const MORPH_GLSL=`
+uniform vec4 u_fieldState[3];
+vec3 morphField(vec3 p,float time,float gain,float radius,float phase){
+ float g=max(0.,p.z)/(12.+max(0.,p.z)),R=max(20.,radius);vec4 a=u_fieldState[0],b=u_fieldState[1],c=u_fieldState[2];
+ float theta=g*a.x+g*g*c.z,co=cos(theta),si=sin(theta),X=p.x*(1.+g*a.y)+p.y*g*a.w,Y=p.y*(1.+g*a.z),denominator=1.+g*(b.x*p.x/R+b.y*p.y/R);
+ return vec3((X*co-Y*si)/denominator+g*R*b.z+g*g*R*c.w,(X*si+Y*co)/denominator+g*R*b.w,p.z*(1.+c.x+g*c.y));
+}`;
+
+
+// SOURCE: scan-clock.js
+// The exact same integrated, seeded random clock runs in the UI and AudioWorklet.
+function scanHash(seed,index){let n=Math.imul((seed^Math.imul(index+1,0x9e3779b9))>>>0,0x85ebca6b);n^=n>>>13;n=Math.imul(n,0xc2b2ae35);return((n^(n>>>16))>>>0)/4294967296;}
+class ScanClock{
+  constructor(rate=6,random=false,seed=1){this.reset({rate,random,seed});}
+  reset(config){this.states=[];this.configure({...config,at:0,cycles:0,initialRate:config.rate});}
+  configure(config){
+    const at=Math.max(0,config.at??0),previous=this.states.length?this.sample(at):{cycles:0,rate:config.rate};
+    const s={at,rate:config.rate,random:!!config.random,seed:config.seed>>>0,cycles:config.cycles??previous.cycles,initialRate:config.initialRate??previous.rate};
+    s.knots=[{t:0,rate:s.initialRate,cycles:0}];this.states=this.states.filter(v=>v.at<at);this.states.push(s);if(this.states.length>32)this.states.shift();
+    return{at:s.at,rate:s.rate,random:s.random,seed:s.seed,cycles:s.cycles,initialRate:s.initialRate};
+  }
+  sample(time){
+    let s=this.states[0];for(const candidate of this.states){if(candidate.at>time)break;s=candidate;}const t=Math.max(0,time-s.at);
+    if(!s.random){const cycles=s.cycles+t*s.rate;return{cycles,phase:((cycles%1)+1)%1,rate:s.rate};}
+    const K=s.knots;while(K.length<2||K.at(-1).t<t){const i=K.length,p=K.at(-1),duration=.32+scanHash(s.seed,i*2)*1.3,rate=Math.max(.4,Math.min(24,s.rate*2**((scanHash(s.seed,i*2+1)-.5)*4)));K.push({t:p.t+duration,rate,cycles:p.cycles+duration*(p.rate+rate)/2});}
+    let lo=0,hi=K.length-2;while(lo<hi){const m=Math.ceil((lo+hi)/2);if(K[m].t<=t)lo=m;else hi=m-1;}const a=K[lo],b=K[lo+1],D=b.t-a.t,u=Math.max(0,Math.min(1,(t-a.t)/D));
+    const cycles=s.cycles+a.cycles+D*(a.rate*u+(b.rate-a.rate)*(u**3-.5*u**4)),rate=a.rate+(b.rate-a.rate)*(3*u*u-2*u*u*u);return{cycles,phase:((cycles%1)+1)%1,rate};
+  }
+}
+const SCAN_CLOCK_SOURCE=scanHash.toString()+'\n'+ScanClock.toString()+'\n';
+
+
 // SOURCE: tectonics.js
 // Finite mathematical roofs carried by an explicit, grounded structural graph.
 // Gravity screening uses stated assumptions; this is not a permit or a safety certification.
@@ -381,6 +425,120 @@ function generateSpeculative(b,e,r){
   const h=e.floors*e.floorHeight;
   b.dimension([0,0,0],[e.w,0,0],[0,-1.8,0]);b.dimension([e.w,0,0],[e.w,0,h],[1.4,0,0]);
   b.text([e.w*.5,e.d*.5,h+1],`${e.code} / ${e.kind.toUpperCase()} / G${e.generation??0}`,4.6);
+}
+
+
+// SOURCE: spatial.js
+// Dense sectional architecture: occupied floor rings, cut walls, stairs and roofs.
+// This is a generative spatial study. The support graph is not a safety analysis.
+const spatialTAU=Math.PI*2;
+const spatialMix=(a,b,t)=>a+(b-a)*t;
+const spatialPoint=(e,p)=>[e.x+p[0]*Math.cos(e.angle)-p[1]*Math.sin(e.angle),e.y+p[0]*Math.sin(e.angle)+p[1]*Math.cos(e.angle),p[2]];
+function makeSpatialLayout(seed,count,r){
+  const positions=[[-16,-18,0],[10,-5,Math.PI/2],[-22,10,.03],[5,25,-.14],[28,13,Math.PI/2],[-34,-8,Math.PI/2],[-18,36,.11],[15,40,-.09],[38,34,.18]],entities=[];
+  for(let i=0;i<count;i++){
+    const q=positions[i]??[((i-9)%9-4)*26,62+Math.floor((i-9)/9)*27,(i%3===0?Math.PI/2:0)+r.range(-.12,.12)];
+    const w=r.pick([24,28.8,33.6]),d=r.pick([14.4,19.2]),angle=q[2],c=Math.cos(angle),s=Math.sin(angle);
+    entities.push({id:i,field:true,grounded:true,kind:['court','cleft','vault','fold','court','cleft'][i%6],x:q[0]-w*c/2+d*s/2,y:q[1]-w*s/2-d*c/2,z:0,w,d,angle,floors:r.pick(count>32?[3,4,5]:count>16?[4,5,6]:[5,6,7,8]),floorHeight:3.8,genes:Array.from({length:12},()=>r()),seed:r.int(0,0xffffffff),code:`S${String(i+1).padStart(2,'0')}`,generation:0});
+  }
+  const corners=entities.flatMap(e=>[[0,0,0],[e.w,0,0],[0,e.d,0],[e.w,e.d,0]].map(p=>spatialPoint(e,p))),minX=Math.min(...corners.map(p=>p[0])),maxX=Math.max(...corners.map(p=>p[0])),minY=Math.min(...corners.map(p=>p[1])),maxY=Math.max(...corners.map(p=>p[1])),cx=(minX+maxX)/2,cy=(minY+maxY)/2;
+  const radius=Math.hypot(maxX-minX,maxY-minY)*.57,phase=(seed>>>0)/4294967296*5;
+  for(const e of entities){e.x-=cx;e.y-=cy;e.fieldRadius=radius;e.fieldPhase=phase;}
+  return{entities,anchors:entities,field:true,radius,phase,seed,bounds:{minX:minX-cx,maxX:maxX-cx,minY:minY-cy,maxY:maxY-cy},height:Math.max(...entities.map(e=>e.floors*e.floorHeight))+9};
+}
+class SpatialGraph{
+  constructor(){this.nodes=[];this.members=[];this.roots=new Set();this.map=new Map();}
+  node(p,root=false){const key=p.map(v=>v.toFixed(5)).join('/');let i=this.map.get(key);if(i===undefined){i=this.nodes.length;this.nodes.push(p);this.map.set(key,i);}if(root)this.roots.add(i);return i;}
+  edge(a,b,role){const demand=this.study?.(role,a,b)??{base:0,slope:0};const member={a:this.node(a),b:this.node(b),role,...demand};this.members.push(member);return member;}
+  audit(){const adjacency=this.nodes.map(()=>[]);for(const e of this.members){adjacency[e.a].push(e.b);adjacency[e.b].push(e.a);}const seen=new Set(this.roots),queue=[...seen];for(let i=0;i<queue.length;i++)for(const n of adjacency[queue[i]])if(!seen.has(n)){seen.add(n);queue.push(n);}return{nodes:this.nodes.length,members:this.members.length,roots:this.roots.size,unrooted:this.nodes.length-seen.size,mode:'connectivity-only',certified:false};}
+}
+function spatialMember(b,G,a,c,role='beam',width=.08){
+  const start=b.paths.length,member=G.edge(a,c,role);b.line(a,c,role==='column'?1:0);
+  if(b.detail>1.2){const L=Math.hypot(c[0]-a[0],c[1]-a[1]),n=L>.01?[-(c[1]-a[1])/L*width,(c[0]-a[0])/L*width,0]:[width,0,0];for(const sign of[-1,1])b.line(a.map((v,i)=>v+n[i]*sign),c.map((v,i)=>v+n[i]*sign),2,'detail');}
+  for(let i=start;i<b.paths.length;i++){b.paths[i].utilization=member.base;b.paths[i].loadSlope=member.slope;b.paths[i].structuralRole=role;}
+}
+function spatialRail(b,points,height=1.02,pitch=.9){
+  b.path(points.map(p=>[p[0],p[1],p[2]+height]),1,'detail');b.path(points.map(p=>[p[0],p[1],p[2]+.5]),3,'detail');
+  for(let j=1;j<points.length;j++){const A=points[j-1],B=points[j],n=Math.max(1,Math.ceil(Math.hypot(...A.map((v,k)=>v-B[k]))/pitch));for(let i=0;i<n;i++){const p=A.map((v,k)=>spatialMix(v,B[k],i/n));b.line(p,[p[0],p[1],p[2]+height],2,'detail');}}
+}
+// Remove the central void from arbitrary straight segments.
+function outsideVoid(a,c,h){
+  let lo=0,hi=1;for(let k=0;k<2;k++){const delta=c[k]-a[k],mn=h[k]+1e-5,mx=h[k]+h[k+2]-1e-5;if(Math.abs(delta)<1e-10){if(a[k]<=mn||a[k]>=mx)return[[a,c]];continue;}const t0=(mn-a[k])/delta,t1=(mx-a[k])/delta;lo=Math.max(lo,Math.min(t0,t1));hi=Math.min(hi,Math.max(t0,t1));}
+  if(lo>=hi||lo>=1||hi<=0)return[[a,c]];const p=t=>a.map((v,k)=>spatialMix(v,c[k],t)),result=[];if(lo>1e-7)result.push([a,p(lo)]);if(hi<1-1e-7)result.push([p(hi),c]);return result;
+}
+function spatialWall(b,x,y,axis,L,H,hole){
+  const q=(u,z,t=0)=>axis==='x'?[x+u,y+t,z]:[x+t,y+u,z],outline=(a,c,t,style)=>b.path([q(a[0],a[1],t),q(c[0],a[1],t),q(c[0],c[1],t),q(a[0],c[1],t),q(a[0],a[1],t)],style);
+  outline([0,0],[L,H],0,0);outline([0,0],[L,H],.26,1);outline([hole[0],hole[1]],[hole[0]+hole[2],hole[1]+hole[3]],0,0);outline([hole[0],hole[1]],[hole[0]+hole[2],hole[1]+hole[3]],.26,2);
+  for(const[u,z]of[[0,0],[L,0],[L,H],[0,H],[hole[0],hole[1]],[hole[0]+hole[2],hole[1]],[hole[0]+hole[2],hole[1]+hole[3]],[hole[0],hole[1]+hole[3]]])b.line(q(u,z),q(u,z,.26),1);
+  const line=(a,c)=>{for(const[A,C]of outsideVoid([...a,0],[...c,0],hole))b.line(q(A[0],A[1]),q(C[0],C[1]),3,'detail');};
+  for(let u=1.2;u<L;u+=1.2)line([u,0],[u,H]);for(let z=1.9;z<H;z+=1.9)line([0,z],[L,z]);
+  if(b.detail>1.5)for(let u=.6;u<L;u+=1.8)for(let z=.65;z<H;z+=1.9){if(u>hole[0]&&u<hole[0]+hole[2]&&z>hole[1]&&z<hole[1]+hole[3])continue;const p=q(u,z,.015);b.circle(...p,.035,3,axis==='x'?'y':'x',0,spatialTAU,'micro');}
+  for(let z=.2;z<H;z+=.21)b.line(q(0,z),q(0,z+.12,.26),3,'hatch');
+}
+function spatialStair(b,G,e,hole){
+  const cx=hole[0]+hole[2]/2,cy=hole[1]+hole[3]/2,ri=1.05,ro=Math.min(hole[2],hole[3])*.43,N=28*(e.floors-1),route=[],inner=[],outer=[];
+  const at=(j,r)=>{const a=j/28*Math.PI;return[cx+Math.cos(a)*r,cy+Math.sin(a)*r,.16+j/28*e.floorHeight];};
+  G.node(at(0,ri).map((v,k)=>k===2?0:v),true);spatialMember(b,G,[cx+ri,cy,0],at(0,ri),'column');
+  for(let j=0;j<=N;j++){
+    const a=at(j,ri),c=at(j,ro);inner.push(a);outer.push(c);route.push(at(j,(ri+ro)/2));
+    spatialMember(b,G,a,c,'stair',.025);
+    if(j<N){const A=at(j+1,ri),C=at(j+1,ro),z=a[2];b.path([a,c,[C[0],C[1],z],[A[0],A[1],z],a],2,'detail');b.line([C[0],C[1],z],C,2,'detail');spatialMember(b,G,a,A,'stair',.04);}
+    if(j%2===0){b.line(c,[c[0],c[1],c[2]+1.02],2,'detail');}
+    if(j%28===0){const sign=j/28%2?-1:1,edge=cx+sign*hole[2]/2,p=[edge,cy,a[2]];b.box(Math.min(c[0],edge),cy-.72,a[2]-.24,Math.abs(c[0]-edge),1.44,.24,1);spatialMember(b,G,c,p,'beam');}
+  }
+  b.path(inner.map(p=>[p[0],p[1],p[2]+1.02]),1,'detail');b.path(outer.map(p=>[p[0],p[1],p[2]+1.02]),1,'detail');b.path(outer.map(p=>[p[0],p[1],p[2]-.19]),1,'detail');b.route(route);
+  b.box(cx-.45,cy-.45,-.7,.9,.9,.7,1);b.box(cx-.24,cy-.24,0,.48,.48,e.floors*e.floorHeight,1);
+}
+function buildSpatial(b,e){
+  const G=new SpatialGraph(),w=e.w,d=e.d,H=e.floors*e.floorHeight,nx=Math.ceil(w/4.8),ny=Math.ceil(d/4.8),xs=Array.from({length:nx+1},(_,i)=>i*w/nx),ys=Array.from({length:ny+1},(_,i)=>i*d/ny);
+  const hw=e.kind==='court'?w*.38:8.4,hd=e.kind==='court'?d*.48:6.8,hole=[w*.53-hw/2,d*.51-hd/2,hw,hd],inside=(x,y)=>x>hole[0]+.001&&x<hole[0]+hw-.001&&y>hole[1]+.001&&y<hole[1]+hd-.001;
+  const roofField=(u,v)=>{const U=u*2-1,V=v*2-1;if(e.kind==='court')return(U**3-3*U*V*V)/(U*U+V*V+.07)+.25*U+.2*V;if(e.kind==='cleft')return Math.sqrt(U*U+.035)-.65*Math.sqrt((V+.25*U)**2+.035)+.4*U*V;if(e.kind==='vault')return 1.7*Math.sin(u*Math.PI)*Math.sin(v*Math.PI)+.4*u-.35*v;return U*V+.6*Math.sin(Math.PI*u)*Math.exp(-V*V/.3);};
+  let roofMin=Infinity,roofMax=-Infinity;for(let i=0;i<=20;i++)for(let j=0;j<=20;j++){const v=roofField(i/20,j/20);roofMin=Math.min(roofMin,v);roofMax=Math.max(roofMax,v);}const roof=(x,y)=>H+.8+7.2*(roofField(x/w,y/d)-roofMin)/Math.max(.1,roofMax-roofMin);
+  // Nominal gravity + axial/bending interaction, deliberately a reduced model.
+  const Fy=235e6/1.8,E=200e9,Ac=.42**2-.38**2,Ic=(.42**4-.38**4)/12,Zc=Ic/.21,Ib=(.24*.5**3-(.24-.012)*(.5-.044)**3)/12,Zb=Ib/.25,tributary=w/nx*d/ny;
+  G.study=(role,a,c)=>{const L=Math.max(.1,Math.hypot(...a.map((v,k)=>v-c[k])));if(role==='column'){const above=Math.max(0,(H-a[2])/3.8),N=tributary*(7000*above+1800)+14000;return{base:N/(Ac*Fy)+N/(Math.PI*Math.PI*E*Ic/(L*L)),slope:N*.09/(Zc*Fy)};}const span=role==='roof'?Math.max(L,w/nx,d/ny):L,q=role==='stair'?2500:role==='roof'?1800:7000;return{base:q*Math.max(w/nx,d/ny)*span*span/8/(Zb*Fy),slope:0};};
+  for(const x of xs)for(const y of ys){
+    if(inside(x,y))continue;G.node([x,y,0],true);b.box(x-.72,y-.72,-.7,1.44,1.44,.7,1);let previous=[x,y,0];
+    for(let f=0;f<e.floors;f++){const z=.16+f*e.floorHeight,p=[x,y,z];spatialMember(b,G,previous,p,'column',.16);previous=p;b.box(x-.28,y-.28,z,.56,.56,.06,2);if(b.detail>1.5)for(const a of[-.19,.19])for(const c of[-.19,.19])b.circle(x+a,y+c,z+.07,.035,3,'z',0,spatialTAU,'micro');}
+    spatialMember(b,G,previous,[x,y,roof(x,y)],'column',.16);
+  }
+  for(let f=0;f<e.floors;f++){
+    const z=.16+f*e.floorHeight,panels=[[0,0,w,hole[1]],[0,hole[1],hole[0],hd],[hole[0]+hw,hole[1],w-hole[0]-hw,hd],[0,hole[1]+hd,w,d-hole[1]-hd]];
+    for(const[x,y,W,D]of panels)b.box(x,y,z-.26,W,D,.26,0);
+    for(const y of ys)for(let i=0;i<nx;i++)for(const[A,C]of outsideVoid([xs[i],y,z],[xs[i+1],y,z],hole))spatialMember(b,G,A,C,'beam');
+    for(const x of xs)for(let j=0;j<ny;j++)for(const[A,C]of outsideVoid([x,ys[j],z],[x,ys[j+1],z],hole))spatialMember(b,G,A,C,'beam');
+    const pitch=.95/Math.sqrt(Math.max(.7,b.detail));for(let x=pitch;x<w;x+=pitch)for(const[A,C]of outsideVoid([x,0,z+.01],[x,d,z+.01],hole))b.line(A,C,3,'hatch');for(let y=pitch;y<d;y+=pitch)for(const[A,C]of outsideVoid([0,y,z+.01],[w,y,z+.01],hole))b.line(A,C,3,'hatch');
+    if(f>0){spatialRail(b,[[0,0,z],[w,0,z],[w,d,z]],1.02,1.2);spatialRail(b,[[hole[0],hole[1],z],[hole[0]+hw,hole[1],z],[hole[0]+hw,hole[1]+hd,z],[hole[0],hole[1]+hd,z],[hole[0],hole[1],z]],1.02,.85);}
+    b.route([[1.2,1.4,z],[w-1.2,1.4,z],[w-1.2,d-1.4,z],[1.2,d-1.4,z],[1.2,1.4,z]]);
+    b.text([w+.8,d*.35,z],`${f===0?'GL':`L${String(f).padStart(2,'0')}`} +${(f*3.8).toFixed(2)}`,3.4);
+    if(f%2===0){b.dimension([0,0,z],[w,0,z],[0,-1.8,0],`${Math.round(w*1000)}`);b.line([0,-2.3,z],[0,-2.3,z+e.floorHeight],4,'dimension');}
+    for(let x=1.2;x<w-1;x+=2.4){b.line([x,d,z+.85],[x+1.2,d,z+.85],2,'detail');b.line([x,d,z+.85],[x,d,z+2.65],2,'detail');b.line([x+1.2,d,z+.85],[x+1.2,d,z+2.65],2,'detail');b.line([x,d,z+2.65],[x+1.2,d,z+2.65],2,'detail');}
+  }
+  spatialStair(b,G,e,hole);
+  spatialWall(b,0,d*.86,'x',w,H,[w*.24,3.8*1.3,w*.42,3.8*Math.max(1,e.floors-3.3)]);
+  spatialWall(b,w*.13,0,'y',d,H*.88,[d*.22,3.8*2.2,d*.39,3.8*1.4]);
+  const sub=Math.max(3,Math.round(2+b.detail*1.2)),Nu=nx*sub,Nv=ny*sub,grid=Array.from({length:Nu+1},(_,i)=>Array.from({length:Nv+1},(_,j)=>[w*i/Nu,d*j/Nv,roof(w*i/Nu,d*j/Nv)]));
+  for(let i=0;i<=Nu;i++)for(let j=0;j<Nv;j++)for(const[A,C]of outsideVoid(grid[i][j],grid[i][j+1],hole)){if(i%sub===0)spatialMember(b,G,A,C,'roof',.08);else{G.edge(A,C,'roof');b.line(A,C,2,'detail');}}
+  for(let j=0;j<=Nv;j++)for(let i=0;i<Nu;i++)for(const[A,C]of outsideVoid(grid[i][j],grid[i+1][j],hole)){if(j%sub===0)spatialMember(b,G,A,C,'roof',.08);else{G.edge(A,C,'roof');b.line(A,C,2,'detail');}}
+  for(let i=0;i<Nu;i++)for(let j=0;j<Nv;j++)if((i+j)%3===0)for(const[A,C]of outsideVoid(grid[i][j],grid[i+1][j+1],hole))b.line(A,C,3,'hatch');
+  // Roof ribs have a lower chord and diagonal web, rather than an unsupported mesh.
+  for(let j=0;j<=Nv;j+=sub){const row=grid.map(a=>a[j]);for(let i=0;i<Nu;i++){const a=row[i],c=row[i+1];for(const[A,C]of outsideVoid(a.map((v,k)=>k===2?v-.4:v),c.map((v,k)=>k===2?v-.4:v),hole))b.line(A,C,2,'detail');if(!inside(a[0],a[1])&&!inside(c[0],c[1]))b.line(a,[c[0],c[1],c[2]-.4],3,'detail');}}
+  b.dimension([0,0,0],[0,d,0],[-2.2,0,0]);b.text([w*.5,d+2,H+3],`${e.code} / ${e.kind.toUpperCase()} / SECTIONAL FIELD`,4.8);
+  b.supportAudit=G.audit();b.supportGraph={nodes:G.nodes,members:G.members,roots:[...G.roots]};
+}
+function spatialBridge(b,A,C,width=2.2){
+  const dx=C[0]-A[0],dy=C[1]-A[1],L=Math.hypot(dx,dy);if(L<.1)return;const n=[-dy/L*width/2,dx/L*width/2,0],left=[A.map((v,k)=>v+n[k]),C.map((v,k)=>v+n[k])],right=[A.map((v,k)=>v-n[k]),C.map((v,k)=>v-n[k])];
+  b.path([left[0],left[1],right[1],right[0],left[0]],0);for(const side of[left,right]){b.path(side.map(p=>[p[0],p[1],p[2]-.9]),1);spatialRail(b,side,1.02,1.1);}
+  const divisions=Math.max(2,Math.ceil(L/2));for(let i=0;i<=divisions;i++){const t=i/divisions,p=A.map((v,k)=>spatialMix(v,C[k],t)),a=p.map((v,k)=>v+n[k]),c=p.map((v,k)=>v-n[k]);b.line(a,c,2,'detail');for(const q of[a,c])b.line(q,[q[0],q[1],q[2]-.9],2);if(i<divisions){const q=A.map((v,k)=>spatialMix(v,C[k],(i+1)/divisions));b.line(a,[q[0]+n[0],q[1]+n[1],q[2]-.9],2,'detail');b.line(c,[q[0]-n[0],q[1]-n[1],q[2]-.9],2,'detail');}if(i>0&&i<divisions&&i%3===0){b.box(p[0]-.2,p[1]-.2,0,.4,.4,p[2]-.9,1);b.box(p[0]-.7,p[1]-.7,-.6,1.4,1.4,.6,2);}}
+  b.route([A,C]);
+}
+function buildSpatialBase(b,layout){
+  const a=layout.entities,connected=new Set([0]);while(connected.size<a.length){let pair,best=Infinity;for(const i of connected)for(let j=0;j<a.length;j++)if(!connected.has(j)){const A=spatialPoint(a[i],[a[i].w*.14,a[i].d*.13,0]),C=spatialPoint(a[j],[a[j].w*.14,a[j].d*.13,0]),distance=Math.hypot(A[0]-C[0],A[1]-C[1]);if(distance<best){best=distance;pair=[i,j];}}const[i,j]=pair;for(const f of[1,3])if(f<Math.min(a[i].floors,a[j].floors))spatialBridge(b,spatialPoint(a[i],[a[i].w*.14,a[i].d*.13,.16+f*3.8]),spatialPoint(a[j],[a[j].w*.14,a[j].d*.13,.16+f*3.8]));connected.add(j);}
+  const{minX,maxX,minY,maxY}=layout.bounds;for(let k=0;k<3;k++)b.rect(minX-5-k*.18,minY-5-k*.18,0,maxX-minX+10+k*.36,maxY-minY+10+k*.36,4,'guide');
+  for(let x=minX-4;x<maxX+4;x+=4.8){b.line([x,minY-4,0],[x,maxY+4,0],4,'guide');b.circle(x,minY-5.6,0,.35,4,'z',0,spatialTAU,'dimension');}
+  for(let y=minY-4;y<maxY+4;y+=4.8)b.line([minX-4,y,0],[maxX+4,y,0],4,'guide');
+  b.dimension([minX,minY,0],[maxX,minY,0],[0,-7,0]);b.dimension([maxX,minY,0],[maxX,maxY,0],[6,0,0]);
+  b.entity={id:-1,field:true,grounded:true,fieldRadius:layout.radius,fieldPhase:layout.phase,w:1,d:1,x:0,y:0,z:0};
 }
 
 
@@ -759,8 +917,8 @@ function composePosition(entity,seed,epoch=0){
   if(distance<radius){const a=distance<.001?entity.id*1.7:Math.atan2(dy,dx);entity.x+=Math.cos(a)*(radius-distance);entity.y+=Math.sin(a)*(radius-distance);}
   return entity;
 }
-function createLayout(seed,population=6){
-  return makeGroundedLayout(seed,clamp(Math.round(population),3,100),random(seed));
+function createLayout(seed,population=7){
+  return makeSpatialLayout(seed,clamp(Math.round(population),3,100),random(seed));
 }
 function mutateEntity(entity,r,divergence=.98,donor=null){
   if(entity.grounded){
@@ -791,8 +949,9 @@ function mutateEntity(entity,r,divergence=.98,donor=null){
 }
 function buildEntity(e,detail,anchors){
   const r=random(e.seed);
-  const b=new Drawing(e.kind==="bridge"?[0,0,0]:[e.x,e.y,e.z],e.angle??0,detail);
-  if(e.grounded)buildTectonic(b,e);
+  const b=new Drawing(e.kind==="bridge"?[0,0,0]:[e.x,e.y,e.z],e.angle??0,e.field?detail*Math.min(1,Math.sqrt(14/Math.max(1,anchors.length))):detail);
+  if(e.field)buildSpatial(b,e);
+  else if(e.grounded)buildTectonic(b,e);
   else if(e.kind==="tower")tower(b,e,r);
   else if(e.kind==="hall")hall(b,e,r);
   else if(e.kind==="atrium")atrium(b,e,r);
@@ -804,6 +963,7 @@ function buildEntity(e,detail,anchors){
 }
 function buildBase(layout,detail){
   const b=new Drawing([0,0,0],0,detail);
+  if(layout.field){buildSpatialBase(b,layout);return{...b.finish(),entity:b.entity};}
   if(!layout.entities.every(e=>e.grounded)){planBase(b,layout.anchors,random(layout.seed^0x97531));return b.finish();}
   const a=layout.anchors,minX=Math.min(...a.map(e=>e.x))-2,maxX=Math.max(...a.map(e=>e.x+e.w))+2,minY=Math.min(...a.map(e=>e.y))-2,maxY=Math.max(...a.map(e=>e.y+e.d))+2;
   b.rect(minX,minY,0,maxX-minX,maxY-minY,4,'guide');
@@ -819,6 +979,48 @@ function buildBase(layout,detail){
 }
 
 
+// SOURCE: instability.js
+function instabilityRng(seed){let n=seed>>>0;return()=>{n+=0x6d2b79f5;let t=n;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296;};}
+function modelUtilization(a,b,base,slope,role,state,radius){
+  const A=morphFieldPoint(a,0,1,radius,0,state),B=morphFieldPoint(b,0,1,radius,0,state),mid=a.map((v,i)=>(v+b[i])/2),g=Math.max(0,mid[2])/(12+Math.max(0,mid[2]));
+  const denominator=1+g*(state[4]*mid[0]/radius+state[5]*mid[1]/radius),area=Math.max(.25,(1+g*state[1])*(1+g*state[2])/Math.max(.2,Math.abs(denominator)**3)),stretch=Math.hypot(...A.map((v,i)=>v-B[i]))/Math.max(.001,Math.hypot(...a.map((v,i)=>v-b[i])));
+  return area*(role==='column'?base*(1+.12*(stretch*stretch-1))+slope*Math.hypot(A[0]-B[0],A[1]-B[1]):base*stretch*stretch);
+}
+class InstabilityController{
+  constructor(layout,chunks,seed){
+    this.layout=layout;this.random=instabilityRng(seed^0x691d34);this.state=Array(12).fill(0);this.safe=[...this.state];this.mode='seeking';this.branches=0;this.time=0;this.modeTime=0;this.checkAt=0;this.peak=0;this.damage=null;
+    this.models=[];for(const chunk of chunks){const e=chunk.entity,G=chunk.supportGraph,c=Math.cos(e.angle),s=Math.sin(e.angle),world=p=>[e.x+p[0]*c-p[1]*s,e.y+p[0]*s+p[1]*c,p[2]];if(!G)continue;const nodes=G.nodes.map(world);for(const m of G.members)if(m.base>0)this.models.push({a:nodes[m.a],b:nodes[m.b],base:m.base,slope:m.slope,role:m.role,entity:e.id});}
+    this.direction=this.newDirection();this.measure();this.initialPeak=this.peak;
+  }
+  newDirection(away=null){const weights=[1,.38,.38,.75,.36,.36,.14,.14,.08,.12,.6,.12],v=weights.map((w,i)=>((this.random()*2-1)-(away?.[i]??0)*.55)*w),length=Math.hypot(...v);return v.map(x=>x/Math.max(.01,length));}
+  utilization(m,state=this.state){return modelUtilization(m.a,m.b,m.base,m.slope,m.role,state,this.layout.radius);}
+  measure(){let peak=-Infinity,critical=null;for(const m of this.models){const ratio=this.utilization(m);if(ratio>peak){peak=ratio;critical=m;}}this.peak=peak;this.critical=critical;return peak;}
+  gradient(){if(!this.critical)return Array(12).fill(0);const h=.002,v=this.state.map((_,i)=>{const q=[...this.state];q[i]+=h;return(this.utilization(this.critical,q)-this.peak)/h;}),L=Math.hypot(...v);return v.map(x=>x/Math.max(.001,L));}
+  step(dt,drive=1,exploration=.72){
+    this.time+=dt;this.modeTime+=dt;
+    if(this.mode==='yielding'){
+      const strength=Math.min(1,this.modeTime/.2);this.damage={...this.damage,strength};
+      if(this.modeTime>.65){this.mode='returning';this.modeTime=0;this.failed=[...this.state];}
+    }else if(this.mode==='returning'){
+      const u=Math.min(1,this.modeTime/1.65),t=u*u*(3-2*u);this.state=this.failed.map((v,i)=>v+(this.safe[i]-v)*t);this.damage={...this.damage,strength:1-t};
+      if(u===1){this.mode='seeking';this.modeTime=0;this.branches++;this.direction=this.newDirection(this.failedGradient);this.damage=null;this.checkAt=0;}
+    }else{
+      const speed=.03*Math.max(0,drive),bounds=[1,.28,.28,.48,.25,.25,.16,.16,.08,.1,.65,.12];
+      this.state=this.state.map((v,i)=>{let x=v+this.direction[i]*speed*dt;if(Math.abs(x)>bounds[i]){this.direction[i]*=-1;x=Math.sign(x)*bounds[i];}return x;});
+    }
+    if(this.time>=this.checkAt){
+      this.checkAt=this.time+.12;this.measure();
+      if(this.mode==='seeking'){
+        if(this.peak<.72)this.safe=[...this.state];
+        if(this.peak>1.02&&this.critical){this.mode='yielding';this.modeTime=0;this.failedGradient=this.gradient();this.damage={point:this.critical.a.map((v,i)=>(v+this.critical.b[i])/2),strength:0,entity:this.critical.entity};}
+        else{const gradient=this.gradient(),a=.009*(1-exploration*.5),v=this.direction.map((x,i)=>x*(1-a)+gradient[i]*a),L=Math.hypot(...v);this.direction=v.map(x=>x/Math.max(.001,L));}
+      }
+    }
+    return this.state;
+  }
+}
+
+
 // SOURCE: motion.js
 const motionMix=(a,b,t)=>a+(b-a)*t;
 const motionClamp=(x,a,b)=>Math.max(a,Math.min(b,x));
@@ -830,7 +1032,8 @@ class CameraDirector{
   constructor(seed,anchors,foci=[]){
     this.random=cameraRandom(seed^0xf134a75);this.elapsed=0;this.index=0;
     this.span=Math.max(Math.max(...anchors.map(e=>e.x+e.w))-Math.min(...anchors.map(e=>e.x)),Math.max(...anchors.map(e=>e.y+e.d))-Math.min(...anchors.map(e=>e.y)));
-    const start={yaw:-.64,pitch:.55,roll:0,distance:Math.max(48,this.span*1.65),target:[0,0,3]};
+    this.field=anchors[0]?.field;this.height=Math.max(...anchors.map(e=>e.floors*e.floorHeight));
+    const start={yaw:-.64,pitch:.58,roll:0,distance:Math.max(48,this.span*(this.field?1.4:1.65)),target:[0,0,this.field?this.height*.36:3]};
     this.nodes=[{...start,target:[...start.target]},start,this.next(start,anchors,foci),null];
     this.nodes[3]=this.next(this.nodes[2],anchors,foci);this.duration=4.3;
   }
@@ -838,12 +1041,13 @@ class CameraDirector{
     const r=this.random,k=this.index++,a=anchors[Math.floor(r()*anchors.length)];
     const wide=k%4===3,close=k%3===0;
     const focus=!wide&&close&&foci.length?foci[Math.floor(r()*foci.length)]:null;
+    const u=a.w*(.25+r()*.5),v=a.d*(.25+r()*.5),angle=a.angle??0,localTarget=[a.x+u*Math.cos(angle)-v*Math.sin(angle),a.y+u*Math.sin(angle)+v*Math.cos(angle),a.z+a.floors*a.floorHeight*(.3+r()*.35)];
     return {
-      yaw:previous.yaw+(r()<.19?-1:1)*(.9+r()*2.15),
+      yaw:previous.yaw+(r()<.19?-1:1)*(.65+r()*1.65),
       pitch:wide?.65+r()*.48:close?.12+r()*.35:.25+r()*.75,
       roll:(r()-.5)*(close?.16:.09),
-      distance:wide?this.span*(1.6+r()*.5):focus?11+r()*9:close?15+r()*15:24+r()*24,
-      target:focus?[focus[0],focus[1],focus[2]+.9]:wide?[(r()-.5)*4,(r()-.5)*4,3+r()*2]:[a.x+a.w*(.25+r()*.5),a.y+a.d*(.25+r()*.5),a.z+a.floors*a.floorHeight*(.3+r()*.35)]
+      distance:wide?this.span*((this.field?1.3:1.6)+r()*.35):focus?19+r()*14:close?30+r()*26:54+r()*34,
+      target:focus?[focus[0],focus[1],focus[2]+.9]:wide?[(r()-.5)*4,(r()-.5)*4,this.field?this.height*.4:3+r()*2]:localTarget
     };
   }
   advance(dt,anchors,foci=[]){
@@ -855,12 +1059,13 @@ class CameraDirector{
     const [a,b,c,d]=this.nodes,out={target:[]};
     for(const key of ['yaw','pitch','roll','distance'])out[key]=cameraSpline(a[key],b[key],c[key],d[key],t);
     for(let i=0;i<3;i++)out.target[i]=cameraSpline(a.target[i],b.target[i],c.target[i],d.target[i],t);
-    out.pitch=motionClamp(out.pitch,.06,1.4);out.distance=motionClamp(out.distance,7,180);out.roll=motionClamp(out.roll,-.2,.2);
+    out.pitch=motionClamp(out.pitch,.1,1.3);out.distance=motionClamp(out.distance,12,Math.max(180,this.span*1.8));out.roll=motionClamp(out.roll,-.2,.2);
     return out;
   }
 }
 
 function structureMotion(entity,time,ferocity,impact=0){
+  if(entity?.field)return{pivot:entity.personAnchor??[0,0,0],angle:0,offset:[entity.fieldRadius,entity.fieldPhase,0],stretch:1,warpGain:entity.personAnchor?3:2,state:entity.fieldState??null,damage:entity.fieldDamage??null};
   if(entity?.grounded)return {pivot:[0,0,0],angle:0,offset:[0,0,0],stretch:1,warpGain:0};
   if(!entity||entity.kind==='bridge')return {pivot:[0,0,0],angle:0,offset:[0,0,0],stretch:1,warpGain:0};
   const seed=(entity.seed>>>0)/4294967296,k=entity.id*1.618+seed*7,t=time;
@@ -874,6 +1079,7 @@ function structureMotion(entity,time,ferocity,impact=0){
   };
 }
 function transformStructure(v,m,time,warp){
+  if(m.warpGain>=1.5){if(m.warpGain>2.5){const p=morphFieldPoint([v[0],v[1],m.pivot[2]],time,warp,m.offset[0],m.offset[1],m.state),base=morphFieldPoint(m.pivot,time,warp,m.offset[0],m.offset[1],m.state);return[p[0],p[1],base[2]+v[2]-m.pivot[2]];}return morphFieldPoint(v,time,warp,m.offset[0],m.offset[1],m.state);}
   warp*=m.warpGain??1;
   const x=v[0]-m.pivot[0],y=v[1]-m.pivot[1],c=Math.cos(m.angle),s=Math.sin(m.angle);
   let X=x*c-y*s+m.pivot[0]+m.offset[0],Y=x*s+y*c+m.pivot[1]+m.offset[1],Z=(v[2]-m.pivot[2])*m.stretch+m.pivot[2]+m.offset[2];
@@ -924,9 +1130,12 @@ uniform vec3 u_pivot; uniform vec4 u_motion; uniform vec3 u_offset;
 uniform vec4 u_time; uniform vec4 u_options; uniform vec4 u_grain;
 uniform vec3 u_views;
 uniform vec2 u_analysis;uniform vec3 u_live[16];uniform int u_liveCount;
+uniform vec4 u_damage;
 uniform float u_inks[6]; uniform float u_widths[6];
-out float v_side; flat out float v_half; flat out float v_alpha;flat out vec3 v_color;
+out float v_side; flat out float v_half; flat out float v_alpha;flat out vec3 v_color;out vec2 v_ball;flat out float v_isBall;flat out float v_capLength;flat out float v_break;out float v_along;
+${MORPH_GLSL}
 vec3 shape(vec3 p){
+ if(u_motion.w>1.5){if(u_motion.w>2.5){vec3 base=morphField(u_pivot,u_time.x,u_time.y,u_offset.x,u_offset.y),q=morphField(vec3(p.xy,u_pivot.z),u_time.x,u_time.y,u_offset.x,u_offset.y);return vec3(q.xy,base.z+p.z-u_pivot.z);}return morphField(p,u_time.x,u_time.y,u_offset.x,u_offset.y);}
  vec2 q=p.xy-u_pivot.xy;float c=cos(u_motion.x),s=sin(u_motion.x);
  p.xy=vec2(q.x*c-q.y*s,q.x*s+q.y*c)+u_pivot.xy+u_offset.xy;
  p.z=(p.z-u_pivot.z)*u_motion.y+u_pivot.z+u_offset.z;
@@ -940,8 +1149,8 @@ vec3 camera(vec3 p){
  return vec3(x*c-up*s,x*s+up*c,u_lens.x-(y*u_orbit.w+q.z*u_orbit.z)*u_options.w);
 }
 void main(){
- int style=int(a_info.x+.5);float tag=a_info.y;
- vec3 A=shape(a_start),B=shape(a_end);
+ int style=int(a_info.x+.5);float tag=a_info.y;v_ball=vec2(0.);v_isBall=0.;v_capLength=0.;v_break=0.;v_along=a_corner.x;
+ vec3 A=shape(a_start),B=shape(a_end),physicalA=A,physicalB=B;
  bool hide=(a_info.z>u_time.z)||(u_options.y<.5&&(tag>2.5&&tag<4.5))||(u_options.z<.5&&(tag>1.5&&tag<2.5));
  float cut=1.;
  if(A.z>1.4&&B.z>1.4)cut*=1.-u_views.y;
@@ -955,6 +1164,8 @@ void main(){
  if(b.z<nearPlane)b=mix(b,a,(nearPlane-b.z)/max(.0001,a.z-b.z));
  float fa=u_lens.y/a.z,fb=u_lens.y/b.z;
  vec2 aa=u_center+a.xy*fa,bb=u_center+b.xy*fb;
+ if(tag>7.5){float radius=max(.18,a_info.w*(fa+fb)*.5),L=length(bb-aa);vec2 tangent=L>.001?(bb-aa)/L:vec2(0.,1.),normal=vec2(-tangent.y,tangent.x);vec2 xy=mix(aa,bb,a_corner.x)+tangent*(a_corner.x*2.-1.)*radius+normal*a_corner.y*radius;v_isBall=2.;v_capLength=L/radius;v_ball=vec2(a_corner.x*(L/radius+2.)-1.,a_corner.y);v_side=0.;v_half=0.;v_alpha=u_time.w*cut;v_color=vec3(.94);gl_Position=hide?vec4(3.,3.,0.,1.):vec4(xy.x/u_size.x*2.-1.,1.-xy.y/u_size.y*2.,0.,1.);return;}
+ if(tag>6.5){v_isBall=1.;v_ball=vec2(a_corner.x*2.-1.,a_corner.y);float radius=max(.45,length(a_end-a_start)*fa);vec2 xy=aa+v_ball*radius;gl_Position=hide?vec4(3.,3.,0.,1.):vec4(xy.x/u_size.x*2.-1.,1.-xy.y/u_size.y*2.,0.,1.);v_side=0.;v_half=0.;v_alpha=u_time.w*cut;v_color=vec3(.94);return;}
  vec2 delta=bb-aa;float lengthPx=length(delta);vec2 normal=lengthPx>.0001?vec2(-delta.y,delta.x)/lengthPx:vec2(0.,1.);
  float pixelsPerUnit=(fa+fb)*.5;
  if(tag>5.5&&pixelsPerUnit<7.)hide=true;
@@ -964,6 +1175,7 @@ void main(){
  v_side=a_corner.y*(halfWidth+.5);v_half=halfWidth;v_color=vec3(.9);
  float depthFade=mix(1.,clamp(145./max(a.z,b.z),.32,1.),u_views.x);
  v_alpha=u_inks[style]*u_time.w*depthFade*cut;
+ if(a_demand.x>2.5&&distance((a_start+a_end)*.5,u_damage.xyz)<.7)v_break=u_damage.w;
  if(u_grain.x>0.&&u_grain.y>=0.&&u_grain.y<u_grain.z){
   float progress=u_grain.y/u_grain.z,rate=u_grain.x*(1.+u_grain.w*progress);
   float age=fract(u_grain.y*rate)/rate,pulse=exp(-age*(2200.+rate*1.4))*pow(1.-progress,.28);
@@ -973,6 +1185,7 @@ void main(){
  if(a_start.y< -20.)v_alpha*=mix(1.,.22,u_views.z);
  if(u_analysis.x>0.&&a_info.w>=0.){
   float ratio=a_info.w;
+  if(a_demand.x>2.5){vec3 mid=(a_start+a_end)*.5;float g=max(0.,mid.z)/(12.+max(0.,mid.z)),R=max(20.,u_offset.x),denominator=1.+g*(u_fieldState[1].x*mid.x/R+u_fieldState[1].y*mid.y/R),area=max(.25,(1.+g*u_fieldState[0].y)*(1.+g*u_fieldState[0].z)/max(.2,pow(abs(denominator),3.))),stretch=length(physicalA-physicalB)/max(.001,length(a_start-a_end));ratio=area*(a_demand.x<3.5?a_info.w*(1.+.12*(stretch*stretch-1.))+a_demand.y*length(physicalA.xy-physicalB.xy):a_info.w*stretch*stretch);}
   if(a_demand.x>.5&&a_demand.x<2.5&&u_liveCount>0){vec2 mid=(a_start.xy+a_end.xy)*.5;float best=1e20,load=0.;for(int i=0;i<16;i++){if(i>=u_liveCount)break;float distance=length(mid-u_live[i].xy);if(distance<best){best=distance;load=u_live[i].z;}}ratio*=1.+load/max(1.,a_demand.y);}
   float t=clamp(ratio,0.,1.);vec3 color=t<.5?mix(vec3(.08,.28,.88),vec3(.05,.83,.66),t*2.):mix(vec3(.05,.83,.66),vec3(.97,.2,.07),(t-.5)*2.);
   v_color=mix(v_color,color,u_analysis.x);v_alpha*=1.+u_analysis.x*.5;
@@ -980,8 +1193,8 @@ void main(){
 }`;
 const lineFragment=`#version 300 es
 precision highp float;
-in float v_side;flat in float v_half;flat in float v_alpha;flat in vec3 v_color;out vec4 outColor;
-void main(){float coverage=clamp(v_half+.5-abs(v_side),0.,min(1.,2.*v_half));if(coverage<=0.)discard;float ink=clamp(v_alpha*coverage,0.,.78);outColor=vec4(mix(vec3(5./255.),v_color,ink),1.);}`;
+in float v_side;flat in float v_half;flat in float v_alpha;flat in vec3 v_color;in vec2 v_ball;flat in float v_isBall;flat in float v_capLength;flat in float v_break;in float v_along;out vec4 outColor;
+void main(){if(v_isBall>.5){vec2 q=v_isBall>1.5?vec2(v_ball.x-clamp(v_ball.x,0.,v_capLength),v_ball.y):v_ball;float r=dot(q,q);if(r>1.)discard;vec3 normal=vec3(q,sqrt(max(0.,1.-r)));float light=.18+.72*max(0.,dot(normal,normalize(vec3(-.45,-.6,1.))));outColor=vec4(vec3(light),min(.95,v_alpha));return;}if(v_break>0.&&abs(v_along-.5)<v_break*.16)discard;float coverage=clamp(v_half+.5-abs(v_side),0.,min(1.,2.*v_half));if(coverage<=0.)discard;float ink=clamp(v_alpha*coverage,0.,.78);outColor=vec4(mix(vec3(5./255.),v_color,ink),1.);}`;
 
 class GLArchitectureRenderer{
   constructor(canvas){
@@ -994,19 +1207,19 @@ class GLArchitectureRenderer{
       gl.attachShader(this.program,shader);gl.deleteShader(shader);
     }
     gl.linkProgram(this.program);if(!gl.getProgramParameter(this.program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(this.program));
-    this.uniforms={};for(const name of ['size','dpr','target','orbit','lens','center','pivot','motion','offset','time','options','views','grain','analysis','live','liveCount','inks','widths'])this.uniforms[name]=gl.getUniformLocation(this.program,'u_'+name);
+    this.uniforms={};for(const name of ['size','dpr','target','orbit','lens','center','pivot','motion','offset','time','options','views','grain','analysis','live','liveCount','inks','widths','fieldState','damage'])this.uniforms[name]=gl.getUniformLocation(this.program,'u_'+name);
     this.corners=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,this.corners);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([0,-1,1,-1,1,1,0,-1,1,1,0,1]),gl.STATIC_DRAW);
     gl.enable(gl.BLEND);gl.blendEquation(gl.MAX);gl.blendFunc(gl.ONE,gl.ONE);gl.disable(gl.DEPTH_TEST);
   }
   compile(geometry){
     const gl=this.gl,key=geometry.paths;let cached=this.cache.get(key);if(cached){cached.frame=this.frame;return cached;}
-    const tags={structure:0,detail:1,hatch:2,dimension:3,annotation:4,guide:5,micro:6};
+    const tags={structure:0,detail:1,hatch:2,dimension:3,annotation:4,guide:5,micro:6,sphere:7,capsule:8};
     let count=0;for(const p of key)if(!p.text)count+=p.points.length-1;
     const data=new Float32Array(count*12);let at=0;
     for(let k=0;k<key.length;k++){
       const path=key[k];if(path.text)continue;const ps=path.points,n=ps.length-1;
       for(let j=0;j<n;j++){
-        data.set(ps[j],at);data.set(ps[j+1],at+3);data[at+6]=path.style;data[at+7]=tags[path.tag]??0;data[at+8]=(k+(j+.5)/n)/key.length;data[at+9]=path.utilization??-1;data[at+10]=path.memberRole==='column'?1:path.memberRole==='foundation'?2:0;data[at+11]=path.referenceLoadN??1;at+=12;
+        data.set(ps[j],at);data.set(ps[j+1],at+3);data[at+6]=path.style;data[at+7]=tags[path.tag]??0;data[at+8]=(k+(j+.5)/n)/key.length;data[at+9]=path.radius??path.utilization??-1;data[at+10]=path.structuralRole==='column'?3:path.structuralRole==='beam'||path.structuralRole==='stair'?4:path.structuralRole==='roof'?5:path.memberRole==='column'?1:path.memberRole==='foundation'?2:0;data[at+11]=path.loadSlope??path.referenceLoadN??1;at+=12;
       }
     }
     const vao=gl.createVertexArray(),buffer=gl.createBuffer();gl.bindVertexArray(vao);
@@ -1027,11 +1240,14 @@ class GLArchitectureRenderer{
   draw(geometry,motion,progress,opacity){
     const gl=this.gl,u=this.uniforms,e=this.engine,c=this.compile(geometry);
     gl.uniform3fv(u.pivot,motion.pivot);gl.uniform3fv(u.offset,motion.offset);
+    gl.uniform4fv(u.fieldState,new Float32Array(motion.state??Array(12).fill(0)));const damage=motion.damage;gl.uniform4f(u.damage,...(damage?.point??[0,0,0]),damage?.strength??0);
     gl.uniform4f(u.motion,motion.angle,motion.stretch,e.params.weight,motion.warpGain??1);
     gl.uniform4f(u.time,e.motionTime,e.warp,progress,opacity);
     gl.uniform4fv(u.grain,e.grain(geometry));
     const loads=e.liveGrid?.(geometry.entity)??[];gl.uniform1i(u.liveCount,Math.min(16,loads.length));const packed=new Float32Array(48);for(let i=0;i<Math.min(16,loads.length);i++)packed.set(loads[i],i*3);gl.uniform3fv(u.live,packed);
+    if(geometry.human){gl.blendEquation(gl.FUNC_ADD);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);}
     gl.bindVertexArray(c.vao);gl.drawArraysInstanced(gl.TRIANGLES,0,6,c.count);
+    if(geometry.human){gl.blendEquation(gl.MAX);gl.blendFunc(gl.ONE,gl.ONE);}
   }
   end(){
     const gl=this.gl;gl.bindVertexArray(null);
@@ -1045,8 +1261,8 @@ class GLArchitectureRenderer{
 const peopleMix=(a,b,t)=>a+(b-a)*t;
 function routeLengths(route){const cumulative=[0];for(let i=1;i<route.length;i++)cumulative.push(cumulative.at(-1)+Math.hypot(...route[i].map((v,k)=>v-route[i-1][k])));return cumulative;}
 class PedestrianSystem{
-  constructor(seed,count=18){this.seed=seed;this.setCount(count);}
-  setCount(count){this.agents=Array.from({length:count},(_,i)=>({id:i,selection:(i*17+(this.seed%47)),offset:(i*.6180339)%1,speed:.7+(i%4)*.16,chunk:null,lengths:null,footstep:-1}));}
+  constructor(seed,count=24){this.seed=seed;this.setCount(count);}
+  setCount(count){this.agents=Array.from({length:count},(_,i)=>({id:i,selection:(i*17+(this.seed%47)),offset:(i*.6180339)%1,speed:.42+(i%4)*.09,chunk:null,lengths:null,footstep:-1}));}
   parts(chunks,time){
     const available=chunks.filter(c=>c.routes?.length&&time>=c.born+c.duration*.35);if(!available.length)return[];
     const parts=[];
@@ -1068,21 +1284,20 @@ class PedestrianSystem{
       const A=route[k-1],B=route[k],t=(distance-a.lengths[k-1])/Math.max(.001,a.lengths[k]-a.lengths[k-1]);
       const p=A.map((v,i)=>peopleMix(v,B[i],t)),dx=(B[0]-A[0])*(reverse?-1:1),dy=(B[1]-A[1])*(reverse?-1:1),L=Math.max(.001,Math.hypot(dx,dy)),fx=dx/L,fy=dy/L;
       a.position=p;a.motionEntity=chunk.entity;a.heading=[fx,fy];
-      const phase=time*(2.8+a.speed)*Math.PI+a.offset*Math.PI*2,swing=Math.sin(phase),height=1.62+(a.id%3)*.065,bob=Math.abs(Math.cos(phase))*.035;
+      const phase=time*(1.25+a.speed)*Math.PI+a.offset*Math.PI*2,swing=Math.sin(phase)*(.65+a.speed*.35),height=1.62+(a.id%3)*.065,bob=Math.abs(Math.cos(phase))*.018;
       const point=(side,forward,z)=>[p[0]-fy*side+fx*forward,p[1]+fx*side+fy*forward,p[2]+z+bob];
       const paths=[];let order=0;const line=ps=>paths.push({points:ps,style:0,tag:'structure',order:order++});
-      const head=point(0,.025,height-.12),circle=[];
-      for(let j=0;j<=12;j++){const q=j/12*Math.PI*2;circle.push([head[0]+Math.cos(q)*.115,head[1]+Math.sin(q)*.115,head[2]]);}line(circle);
-      const upright=[];for(let j=0;j<=12;j++){const q=j/12*Math.PI*2;upright.push(point(Math.cos(q)*.115,.025,height-.12+Math.sin(q)*.135));}line(upright);
-      line([point(-.17,0,height-.35),point(0,.02,height-.29),point(.17,0,height-.35)]);
-      line([point(-.17,0,height-.35),point(-.12,0,.86),point(.12,0,.86),point(.17,0,height-.35)]);
-      line([point(0,0,.86),point(0,.025,height-.32)]);
+      const head=point(0,.025,height-.12);paths.push({points:[head,[head[0]+.12,head[1],head[2]]],style:0,tag:'sphere',order:order++});
+      const capsule=(A,B,radius)=>paths.push({points:[A,B],style:0,tag:'capsule',radius,order:order++});
+      capsule(point(0,0,.94),point(0,.035,height-.38),.145);capsule(point(0,.035,height-.39),point(0,.025,height-.23),.045);
       for(const sign of[-1,1]){
         const leg=swing*sign,foot=Math.max(0,leg)*.15;
-        line([point(sign*.09,0,.87),point(sign*.1,leg*.2,.46),point(sign*.12,leg*.37,foot+.045),point(sign*.12,leg*.37+.16,foot+.035)]);
-        line([point(sign*.17,0,height-.36),point(sign*.22,-leg*.18,height-.65),point(sign*.23,-leg*.29,height-.89)]);
+        const hip=point(sign*.085,0,.88),knee=point(sign*.10,leg*.18,.47),ankle=point(sign*.11,leg*.32,foot+.075),toe=point(sign*.11,leg*.32+.15,foot+.045);
+        capsule(hip,knee,.067);capsule(knee,ankle,.046);capsule(ankle,toe,.039);
+        const shoulder=point(sign*.17,.02,height-.38),elbow=point(sign*.20,-leg*.12,height-.65),hand=point(sign*.19,-leg*.23,height-.91);
+        capsule(shoulder,elbow,.046);capsule(elbow,hand,.032);capsule(hand,point(sign*.19,-leg*.23,height-.96),.034);
       }
-      parts.push({chunk:{paths,labels:[],routes:[],human:true,strokes:paths.reduce((n,p)=>n+p.points.length-1,0)},motionEntity:chunk.entity,progress:1,opacity:1.5,person:a.id});
+      parts.push({chunk:{paths,labels:[],routes:[],human:true,strokes:paths.reduce((n,p)=>n+p.points.length-1,0)},motionEntity:chunk.entity.field?{...chunk.entity,personAnchor:p}:chunk.entity,progress:1,opacity:1.35,person:a.id});
     }
     return parts;
   }
@@ -1096,16 +1311,17 @@ class PedestrianSystem{
 // SOURCE: audio.js
 // Raster → time-frequency field → phase-coherent inverse STFT.
 // Horizontal position is 1–10 kHz; vertical position is the repeated scan time.
-const SOUND_PROCESSOR=String.raw`
+const SOUND_PROCESSOR=SCAN_CLOCK_SOURCE+String.raw`
 class ScanProcessor extends AudioWorkletProcessor{
  constructor(){
-  super();this.N=2048;this.H=128;this.mask=this.N-1;this.cursor=0;this.hop=0;this.origin=0;this.rate=6;this.frames=[];
+  super();this.N=2048;this.H=128;this.mask=this.N-1;this.cursor=0;this.hop=0;this.origin=0;this.rate=6;this.frames=[];this.scanClock=new ScanClock();
   this.first=Math.ceil(1000*this.N/sampleRate);this.last=Math.floor(10000*this.N/sampleRate);this.columns=this.last-this.first+1;
   this.re=new Float64Array(this.N);this.im=new Float64Array(this.N);this.window=new Float64Array(this.N);this.ring=new Float64Array(this.N);this.reverse=new Uint16Array(this.N);
   for(let i=0;i<this.N;i++){this.window[i]=.5-.5*Math.cos(2*Math.PI*i/this.N);let x=i,y=0;for(let j=0;j<11;j++){y=(y<<1)|(x&1);x>>=1;}this.reverse[i]=y;}
   this.port.onmessage=e=>{const m=e.data;
    if(m.type==='image'){if(m.image.length===m.width*m.height){this.frames.push(m);this.frames.sort((a,b)=>a.time-b.time);if(this.frames.length>18)this.frames.shift();}}
-   else if(m.type==='config'){if(Number.isFinite(m.origin))this.origin=m.origin;if(Number.isFinite(m.rate))this.rate=m.rate;}
+   else if(m.type==='config'){if(Number.isFinite(m.origin))this.origin=m.origin;if(Number.isFinite(m.rate)){this.rate=m.rate;this.scanClock.reset({rate:m.rate,random:false,seed:1});}if(m.scan){if(m.scanReset)this.scanClock.reset(m.scan);this.scanClock.configure(m.scan);}}
+   else if(m.type==='scan')this.scanClock.configure(m.scan);
    else if(m.type==='clear'){this.frames=[];this.ring.fill(0);}
   };
  }
@@ -1124,7 +1340,7 @@ class ScanProcessor extends AudioWorkletProcessor{
   const center=t+this.N/(2*sampleRate);
   while(this.frames.length>1&&this.frames[1].time<=center)this.frames.shift();
   const f=this.frames[0];if(!f||center<f.time)return;
-  const phase=((center-this.origin)*this.rate%1+1)%1,row=phase*(f.height-1),y0=Math.floor(row),y1=Math.min(f.height-1,y0+1),a=row-y0;
+  const phase=this.scanClock.sample(center-this.origin).phase,row=phase*(f.height-1),y0=Math.floor(row),y1=Math.min(f.height-1,y0+1),a=row-y0;
   this.re.fill(0);this.im.fill(0);let sum=0,sum2=0;
   for(let j=0;j<this.columns;j++){
    const x=j/(this.columns-1)*(f.width-1),x0=Math.floor(x),x1=Math.min(f.width-1,x0+1),b=x-x0;
@@ -1151,7 +1367,7 @@ class ScanProcessor extends AudioWorkletProcessor{
 registerProcessor('drawing-scan',ScanProcessor);`;
 
 class SynchronizedAudio{
-  constructor(){this.running=false;this.volume=.24;this.density=6;this.offset=0;this.origin=0;this.lastClock=0;this.rows=192;this.columns=384;}
+  constructor(){this.running=false;this.volume=.24;this.density=6;this.randomScan=true;this.scanSeed=(Math.random()*0xffffffff)>>>0;this.scanClock=new ScanClock(this.density,this.randomScan,this.scanSeed);this.offset=0;this.origin=0;this.lastClock=0;this.rows=192;this.columns=384;}
   async start(timelineNow){
     if(!this.context){
       const Audio=window.AudioContext||window.webkitAudioContext;if(!Audio)throw new Error('Web Audio unavailable');
@@ -1163,7 +1379,7 @@ class SynchronizedAudio{
     }
     await this.context.resume();this.reanchor(timelineNow);this.running=true;
   }
-  reanchor(now){this.origin=this.context.currentTime-now;this.lastClock=now;this.resumeAt=performance.now();this.node?.port.postMessage({type:'config',origin:this.origin,rate:this.density});}
+  reanchor(now){this.origin=this.context.currentTime-now;this.lastClock=now;this.resumeAt=performance.now();this.scanClock.reset({rate:this.density,random:this.randomScan,seed:this.scanSeed});const scan=this.scanClock.configure({at:0,rate:this.density,random:this.randomScan,seed:this.scanSeed,cycles:0,initialRate:this.density});this.node?.port.postMessage({type:'config',origin:this.origin,scanReset:true,scan});}
   lead(){return this.running?Math.max(.1,this.context.currentTime-(this.origin+this.lastClock)+.05):.1;}
   clock(now=performance.now()){
     if(!this.running||this.context.state!=='running')return this.lastClock;
@@ -1173,11 +1389,14 @@ class SynchronizedAudio{
     this.lastClock=Math.max(this.lastClock,t-this.origin+this.offset);return this.lastClock;
   }
   scanFrame(image,width,height,at){if(this.running)this.node.port.postMessage({type:'image',image,width,height,time:this.origin+at},[image.buffer]);}
-  scanPhase(t){return((t*this.density)%1+1)%1;}
+  scanPhase(t){return this.scanClock.sample(t).phase;}
+  scanRate(t=this.lastClock){return this.scanClock.sample(t).rate;}
+  configureScan(){const at=this.running?this.clock()+this.lead()+.035:0,scan=this.scanClock.configure({at,rate:this.density,random:this.randomScan,seed:this.scanSeed});this.node?.port.postMessage({type:'scan',scan});}
+  setRandom(value){this.randomScan=!!value;this.configureScan();}
   // Geometry-event sounds are deliberately absent: every sound comes from the raster field.
   revision(){}rupture(){}footstep(){}
   setVolume(v){this.volume=v;if(this.gain)this.gain.gain.setTargetAtTime(v,this.context.currentTime,.02);}
-  setDensity(v){this.density=v;this.node?.port.postMessage({type:'config',rate:v});}
+  setDensity(v){this.density=v;this.configureScan();}
   async pause(paused){if(!this.context)return;if(paused){this.lastClock=this.clock();await this.context.suspend();}else if(this.running){await this.context.resume();this.resumeAt=performance.now();}}
   async mute(muted){if(this.gain)this.gain.gain.setTargetAtTime(muted?0:this.volume,this.context.currentTime,.02);}
   clear(){this.node?.port.postMessage({type:'clear'});}
@@ -1187,14 +1406,14 @@ class SynchronizedAudio{
 
 // SOURCE: engine.js
 
-const INK=[.72,.43,.27,.115,.16,.37],WIDTH=[1.2,.85,.6,.43,.5,.62];
+const INK=[.9,.6,.37,.19,.23,.5],WIDTH=[1.2,.85,.6,.43,.5,.62];
 const identityMotion={pivot:[0,0,0],angle:0,offset:[0,0,0],stretch:1,warpGain:0};
 const escapeXML=s=>String(s).replace(/[<>&"']/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&apos;'}[c]));
 
 class ArchitectureEngine{
   constructor(canvas,onStats){
     this.canvas=canvas;this.onStats=onStats;
-    this.params={speed:1,population:6,detail:2,weight:.14,divergence:.72,ferocity:.65,memory:0,dimensions:false,hatching:false,rotation:.85,flight:true,sequence:true,people:18,analysis:false};
+    this.params={speed:1,population:7,detail:2.8,weight:.18,divergence:.72,ferocity:1.1,memory:0,dimensions:true,hatching:true,rotation:.85,flight:true,sequence:true,people:24,analysis:false};
     this.view='axon';this.time=0;this.playhead=0;this.motionTime=0;this.revisions=0;this.ruleEpoch=0;this.paused=false;this.retired=[];this.frame=0;this.lastStats=0;this.dirty=true;this.destroyed=false;
     this.w=1;this.h=1;this.dpr=1;this.pendingBuild=[];this.revisionQueue=[];this.queued=new Set();this.replacements=[];
     try{
@@ -1212,19 +1431,20 @@ class ArchitectureEngine{
   }
   reset(seed=newSeed()){
     this.seed=seed;this.r=random(seed^0xabc123);this.layout=createLayout(seed,this.params.population);
-    this.time=0;this.playhead=0;this.motionTime=0;this.revisions=0;this.ruleEpoch=0;this.impact=0;this.warp=this.params.ferocity*.7;
+    this.time=0;this.playhead=0;this.motionTime=0;this.frame=0;this.revisions=0;this.ruleEpoch=0;this.impact=0;this.warp=this.params.ferocity*(.6+.6*this.params.divergence);
     this.retired=[];this.pendingBuild=[];this.revisionQueue=[];this.replacements=[];this.queued=new Set();this.nextBurst=9;this.nextBase=12;this.burstEvents=[];this.analysisBlend=0;this.sequenceShot='orbit';this.sequenceQueue=['follow','section','analysis','plan','orbit'];this.clearPresentation();
-    this.viewBlend={axon:Number(this.view==='axon'),plan:Number(this.view==='plan'),section:Number(this.view==='section')};this.nextViewAt=8;this.manualViewUntil=0;
+    this.viewBlend={axon:Number(this.view==='axon'),plan:Number(this.view==='plan'),section:Number(this.view==='section')};this.nextViewAt=14;this.manualViewUntil=0;this.sequenceQueue=['section','orbit','plan','orbit','follow','orbit','analysis','orbit'];
     this.base=buildBase(this.layout,this.params.detail);
     this.chunks=this.layout.entities.map(e=>{
       const duration=this.r.range(.55,2.1)/this.params.speed,geometry=buildEntity(e,this.params.detail,this.layout.anchors);
-      if(geometry.supportAudit&&(geometry.supportAudit.unrooted||!geometry.supportAudit.gravity.pass))throw new Error('Grounded support screen failed');
+      if(geometry.supportAudit&&(geometry.supportAudit.unrooted||geometry.supportAudit.gravity?.pass===false))throw new Error('Support connectivity failed');
       return {...geometry,entity:e,born:-duration,duration,next:this.r.range(6,16)};
     });
-    this.pedestrians=new PedestrianSystem(seed,this.params.people);
+    this.fieldHistory=[];this.historyAt=0;this.instability=new InstabilityController(this.layout,this.chunks,seed);this.applyFieldState();this.pedestrians=new PedestrianSystem(seed,this.params.people);
     this.audio?.clear();if(this.audio?.running)this.audio.reanchor(0);
     this.resetCamera();this.statsDirty=true;this.dirty=true;this.report();
   }
+  applyFieldState(){if(!this.instability)return;for(const e of[...this.layout.entities,this.base.entity].filter(Boolean)){e.fieldState=this.instability.state;e.fieldDamage=this.instability.damage;}}
   resize(){
     const rect=this.canvas.getBoundingClientRect();this.w=Math.max(1,rect.width);this.h=Math.max(1,rect.height);this.dpr=Math.min(window.devicePixelRatio||1,2);
     for(const canvas of[this.canvas,this.overlay,this.presentation])if(canvas){canvas.width=Math.round(this.w*this.dpr);canvas.height=Math.round(this.h*this.dpr);}this.clearPresentation();
@@ -1249,7 +1469,7 @@ class ArchitectureEngine{
   setView(view){this.sequenceShot='manual';this.switchView(view);this.manualViewUntil=this.playhead+9;this.nextViewAt=this.manualViewUntil;}
   resetCamera(){
     this.pedestrians?.parts(this.navigationChunks(),this.playhead);
-    this.director=new CameraDirector(this.seed^(this.revisions*7919),this.layout.anchors,this.walkerFocus());const pose=this.director.sample(0);
+    this.director=new CameraDirector(this.seed^(this.revisions*7919),this.layout.anchors,this.walkerFocus());const pose=this.director.sample(0);if(this.layout.field)pose.target=morphFieldPoint(pose.target,this.motionTime,this.warp,this.layout.radius,this.layout.phase,this.instability.state);
     this.camera={...pose,target:[...pose.target],zoom:1,targetZoom:1,panX:0,panY:0,manualHold:0};this.planeYaw=Math.round(pose.yaw/(Math.PI*2))*Math.PI*2;this.dirty=true;
   }
   zoom(factor){this.camera.targetZoom=clamp(this.camera.targetZoom*factor,.25,14);this.camera.manualHold=5;this.dirty=true;}
@@ -1286,40 +1506,27 @@ class ArchitectureEngine{
   }
   queueRevision(index){const tracked=this.sequenceShot==='follow'?this.pedestrians.agents.find(a=>a.id===this.followActor):null;if(tracked?.motionEntity?.id===this.chunks[index].entity.id)return;if(!this.queued.has(index)&&Number.isFinite(this.chunks[index].next)){this.queued.add(index);this.revisionQueue.push(index);}}
   advance(dt){
-    this.playhead+=dt;this.time+=dt*this.params.speed;this.motionTime+=dt*Math.sqrt(this.params.speed);this.impact*=Math.exp(-dt*1.55);this.commitReplacements();
+    this.playhead+=dt;this.time+=dt*this.params.speed;this.motionTime+=dt*Math.sqrt(this.params.speed);this.warp=this.params.ferocity*(.6+.6*this.params.divergence);this.instability.step(dt*Math.sqrt(this.params.speed),this.params.ferocity,this.params.divergence);this.revisions=this.instability.branches;this.applyFieldState();
+    if(this.params.memory>0&&this.playhead>=this.historyAt){this.fieldHistory.push({state:[...this.instability.state],at:this.playhead});this.historyAt=this.playhead+.6;}this.fieldHistory=this.fieldHistory.filter(h=>this.playhead-h.at<this.params.memory).slice(-3);
     if(this.params.sequence&&this.playhead>=this.nextViewAt&&this.playhead>=this.manualViewUntil){
-      if(!this.sequenceQueue.length)this.sequenceQueue=['follow','section','analysis','plan','orbit'];
+      if(!this.sequenceQueue.length)this.sequenceQueue=['section','orbit','plan','orbit','follow','orbit','analysis','orbit'];
       let shot=this.sequenceQueue.shift();if(shot==='follow'&&!this.pedestrians.agents.some(a=>a.visible!==false&&a.position))shot='orbit';this.sequenceShot=shot;this.switchView(shot==='section'?'section':shot==='plan'?'plan':'axon');
-      if(shot==='follow'){
-        const candidates=this.pedestrians.agents.filter(a=>a.visible!==false&&a.position),a=this.r.pick(candidates);this.followActor=a.id;const i=this.chunks.findIndex(c=>c.entity.id===a.motionEntity?.id);
-        if(i>=0){this.replacements=this.replacements.filter(e=>e.index!==i);this.revisionQueue=this.revisionQueue.filter(j=>j!==i);this.queued.delete(i);this.chunks[i].next=this.time+11*this.params.speed;}
-      }
-      this.nextViewAt=this.playhead+(shot==='follow'?8:shot==='analysis'?7:this.r.range(5,9));this.statsDirty=true;
+      if(shot==='follow'){const candidates=this.pedestrians.agents.filter(a=>a.visible!==false&&a.position);this.followActor=this.r.pick(candidates).id;}
+      this.ruleEpoch++;this.nextViewAt=this.playhead+(shot==='follow'?5:shot==='section'?5:shot==='plan'?4.5:shot==='analysis'?4:this.r.range(11,16));this.statsDirty=true;
     }
-    const viewRate=1-Math.exp(-dt*3.8);for(const key of['axon','plan','section'])this.viewBlend[key]=mix(this.viewBlend[key],Number(this.view===key),viewRate);
-    this.analysisBlend=mix(this.analysisBlend,Number(this.params.analysis||this.sequenceShot==='analysis'),1-Math.exp(-dt*3));
-    for(let i=0;i<this.chunks.length;i++)if(this.time>this.chunks[i].next)this.queueRevision(i);
-    if(this.time>=this.nextBurst){
-      const intensity=.55+this.r()*.7,at=this.playhead+(this.audio?.lead?.()??.12);this.burstEvents.push({at,intensity});this.audio?.rupture(at,intensity,this.r.int(0,0xffffffff));
-      this.queueRevision(this.r.int(0,this.chunks.length-1));this.nextBurst=this.time+this.r.range(9,18);
-    }
-    this.burstEvents=this.burstEvents.filter(event=>{if(event.at>this.playhead)return true;this.impact=event.intensity;this.ruleEpoch++;return false;});
-    const budget=this.replacements.length||this.chunks.some(c=>this.playhead<c.born+c.duration)?0:1;
-    for(let j=0;j<budget&&this.revisionQueue.length;j++){const i=this.revisionQueue.shift();this.queued.delete(i);this.revise(i);}
-    this.retired=this.retired.filter(p=>this.playhead-p.retiredAt<p.life).slice(-2);
-    if(this.time>this.nextBase){this.base=buildBase(this.layout,this.params.detail);this.nextBase=this.time+12;}
-    this.warp=this.params.ferocity*(.6+this.impact*1.3);this.pedestrians.scheduleFootsteps(this.audio,this.playhead);
+    const viewRate=1-Math.exp(-dt*2.8);for(const key of['axon','plan','section'])this.viewBlend[key]=mix(this.viewBlend[key],Number(this.view===key),viewRate);
+    this.analysisBlend=mix(this.analysisBlend,Number(this.params.analysis||this.sequenceShot==='analysis'||this.instability.mode==='yielding'),1-Math.exp(-dt*3));
     this.pedestrians.parts(this.navigationChunks(),this.playhead);
     const c=this.camera;c.manualHold=Math.max(0,c.manualHold-dt);
     if(this.params.flight&&c.manualHold===0&&this.params.rotation>0){
       let pose=this.director.advance(dt*this.params.rotation,this.layout.anchors,this.walkerFocus());
+      if(this.layout.field)pose.target=morphFieldPoint(pose.target,this.motionTime,this.warp,this.layout.radius,this.layout.phase,this.instability.state);
       if(this.sequenceShot==='follow'){
         const visible=this.pedestrians.agents.filter(a=>a.visible!==false&&a.position),a=visible.find(a=>a.id===this.followActor)??visible[0];
-        if(a){this.followActor=a.id;const heading=a.heading??[1,0],yaw=Math.atan2(-heading[0],-heading[1]),turns=Math.round((c.yaw-yaw)/(Math.PI*2));pose={yaw:yaw+turns*Math.PI*2,pitch:.22,roll:0,distance:7.5,target:[a.position[0],a.position[1],a.position[2]+1]};}
+        if(a){this.followActor=a.id;const m=structureMotion(a.motionEntity,this.motionTime,this.params.ferocity),position=transformStructure(a.position,m,this.motionTime,this.warp),heading=a.heading??[1,0],ahead=transformStructure([a.position[0]+heading[0],a.position[1]+heading[1],a.position[2]],m,this.motionTime,this.warp),yaw=Math.atan2(position[0]-ahead[0],position[1]-ahead[1]),turns=Math.round((c.yaw-yaw)/(Math.PI*2));pose={yaw:yaw+turns*Math.PI*2,pitch:.24,roll:0,distance:10,target:[position[0],position[1],position[2]+1]};}
       }
-      const blend=1-Math.exp(-dt*(this.sequenceShot==='follow'?3:5));
-      for(const key of['yaw','pitch','roll','distance'])c[key]=mix(c[key],pose[key],blend);
-      c.target=c.target.map((v,i)=>mix(v,pose.target[i],blend));c.panX*=Math.exp(-dt*.7);c.panY*=Math.exp(-dt*.7);c.targetZoom=mix(c.targetZoom,1,1-Math.exp(-dt*.45));
+      if(this.instability.damage&&this.instability.branches%2===0){const target=morphFieldPoint(this.instability.damage.point,0,1,this.layout.radius,0,this.instability.state);pose={...pose,target,distance:27,pitch:.32,roll:0};}
+      const blend=1-Math.exp(-dt*(this.sequenceShot==='follow'?3:3.8));for(const key of['yaw','pitch','roll','distance'])c[key]=mix(c[key],pose[key],blend);c.target=c.target.map((v,i)=>mix(v,pose.target[i],blend));c.panX*=Math.exp(-dt*.7);c.panY*=Math.exp(-dt*.7);c.targetZoom=mix(c.targetZoom,1,1-Math.exp(-dt*.45));
     }
   }
   tick(now){
@@ -1337,23 +1544,23 @@ class ArchitectureEngine{
   report(){
     if(!this.chunks)return;let strokes=this.base.strokes,drawing=0;
     for(const c of this.chunks){const progress=clamp((this.playhead-c.born)/c.duration,0,1);strokes+=Math.floor(c.strokes*progress);if(progress<1)drawing++;}
-    this.onStats?.({seed:this.seed.toString(16).padStart(8,'0'),structures:this.chunks.length,strokes,revisions:this.revisions,rules:this.ruleEpoch,time:this.playhead,paused:this.paused,drawing,ghosts:this.retired.length,view:this.view,shot:this.sequenceShot,analysis:this.analysisBlend>.5});this.statsDirty=false;
+    this.onStats?.({seed:this.seed.toString(16).padStart(8,'0'),structures:this.chunks.length,strokes,revisions:this.revisions,rules:this.ruleEpoch,time:this.playhead,paused:this.paused,drawing,ghosts:this.retired.length,view:this.view,shot:this.sequenceShot,analysis:this.analysisBlend>.5,morphing:!!this.layout.field,loadRatio:this.instability?.peak??0,instabilityMode:this.instability?.mode??'seeking'});this.statsDirty=false;
   }
   projection(){
     const c=this.camera,b=this.viewBlend??{axon:Number(this.view==='axon'),plan:Number(this.view==='plan'),section:Number(this.view==='section')},wa=b.axon,wp=b.plan,ws=b.section;
     const planeYaw=this.planeYaw??0,yaw=mix(planeYaw,c.yaw,wa),pitch=c.pitch*wa+Math.PI/2*wp+.06*ws;
-    const a=this.layout.anchors,W=Math.max(...a.map(e=>e.x+e.w))-Math.min(...a.map(e=>e.x))+5,D=Math.max(...a.map(e=>e.y+e.d))-Math.min(...a.map(e=>e.y))+5;
-    const fit=Math.min(this.w*.83/(W+D*.15),this.h*.78/(D*.8+8)),focal=Math.min(this.w,this.h)*1.3*c.zoom,orthoDistance=focal/(fit*c.zoom),roll=c.roll*wa;
+    const a=this.layout.anchors,B=this.layout.bounds,W=B?B.maxX-B.minX+8:Math.max(...a.map(e=>e.x+e.w))-Math.min(...a.map(e=>e.x))+5,D=B?B.maxY-B.minY+8:Math.max(...a.map(e=>e.y+e.d))-Math.min(...a.map(e=>e.y))+5;
+    const planFit=Math.min(this.w*.87/W,this.h*.8/D),sectionFit=Math.min(this.w*.87/W,this.h*.8/(this.layout.height??12)),fit=mix(planFit,sectionFit,ws),focal=Math.min(this.w,this.h)*1.3*c.zoom,orthoDistance=focal/(fit*c.zoom),roll=c.roll*wa;
     return {c:Math.cos(yaw),s:Math.sin(yaw),sp:Math.sin(pitch),cp:Math.cos(pitch),cr:Math.cos(roll),sr:Math.sin(roll),roll,
       mode:this.view==='axon'?0:this.view==='plan'?1:2,perspective:true,perspectiveMix:wa,viewWeights:[wa,wp,ws],scale:fit*c.zoom,focal,distance:mix(orthoDistance,c.distance,wa),near:.35,
-      target:[c.target[0]*wa,c.target[1]*wa,c.target[2]*wa+3*ws],cx:this.w*.5+c.panX,cy:this.h*.51+c.panY};
+      target:[c.target[0]*wa,c.target[1]*wa,c.target[2]*wa+(this.layout.field?this.layout.height*.42:3)*ws],cx:this.w*.5+c.panX,cy:this.h*.51+c.panY};
   }
   motion(chunk){return structureMotion(chunk.entity,this.motionTime,this.params.ferocity,this.impact);}
   grain(chunk){
     return[0,0,1,0];
   }
-  navigationChunks(){return [...this.chunks,{...this.base,entity:{id:-1,grounded:true,x:0,y:0,z:0,w:1,d:1},born:-1000,duration:1}];}
-  walkerFocus(){return(this.pedestrians?.agents??[]).filter(a=>a.position).map(a=>transformStructure(a.position,structureMotion(a.motionEntity,this.motionTime,this.params.ferocity,this.impact),this.motionTime,this.warp));}
+  navigationChunks(){return [...this.chunks,{...this.base,entity:this.base.entity??{id:-1,grounded:true,x:0,y:0,z:0,w:1,d:1},born:-1000,duration:1}];}
+  walkerFocus(){return(this.pedestrians?.agents??[]).filter(a=>a.position).map(a=>a.position);}
   liveGrid(entity){
     if(this.exportLoads?.has(entity?.id))return this.exportLoads.get(entity.id);
     if(!entity?.grounded||entity.id<0)return[];
@@ -1367,8 +1574,9 @@ class ArchitectureEngine{
     }
     return grid;
   }
-  pathUtilization(path,entity){
+  pathUtilization(path,entity,motion=null){
     let ratio=path.utilization;if(!Number.isFinite(ratio))return -1;
+    if(entity?.field&&path.structuralRole)return modelUtilization(path.points[0],path.points.at(-1),ratio,path.loadSlope??0,path.structuralRole,motion?.state??entity.fieldState,this.layout.radius);
     if(path.memberRole==='column'||path.memberRole==='foundation'){
       const grid=this.liveGrid(entity);if(grid.length){const p=path.points[0],q=path.points.at(-1),x=(p[0]+q[0])/2,y=(p[1]+q[1])/2;let best=Infinity,load=0;for(const g of grid){const d=Math.hypot(g[0]-x,g[1]-y);if(d<best){best=d;load=g[2];}}ratio*=1+load/(path.referenceLoadN??1);}
     }return ratio;
@@ -1403,8 +1611,9 @@ class ArchitectureEngine{
   }
   scene(){
     const parts=[];
+    for(const h of this.fieldHistory??[])for(const chunk of this.chunks)parts.push({chunk,motion:{...this.motion(chunk),state:h.state,damage:null},progress:1,opacity:.07*Math.max(0,1-(this.playhead-h.at)/Math.max(.001,this.params.memory))});
     for(const chunk of this.retired){const age=this.playhead-chunk.retiredAt;parts.push({chunk,motion:this.motion(chunk),progress:clamp(1-age/chunk.life,.05,1),opacity:.12*Math.pow(1-age/chunk.life,.7)});}
-    parts.push({chunk:this.base,motion:identityMotion,progress:1,opacity:.46});
+    parts.push({chunk:this.base,motion:this.base.entity?this.motion(this.base):identityMotion,progress:1,opacity:.64});
     for(const chunk of this.chunks)parts.push({chunk,motion:this.motion(chunk),progress:clamp((this.playhead-chunk.born)/chunk.duration,0,1),opacity:1});
     for(const person of this.pedestrians.parts(this.navigationChunks(),this.playhead)){person.motion=structureMotion(person.motionEntity,this.motionTime,this.params.ferocity,this.impact);parts.push(person);}
     return parts;
@@ -1429,7 +1638,7 @@ class ArchitectureEngine{
     const result=this.renderCPU(ctx,record,parts,p);if(ctx===this.ctx&&!record)this.captureAudioFrame(parts,p);return result;
   }
   renderCPU(ctx,record,parts,p){
-    const buckets=new Map(),texts=this.collectLabels(parts,p),{w,h}=this;
+    const buckets=new Map(),spheres=[],capsules=[],texts=this.collectLabels(parts,p),{w,h}=this;
     for(const part of parts){
       const grain=this.grain(part.chunk);let pulse=0;
       if(grain[0]>0&&grain[1]>=0&&grain[1]<grain[2]){const p=grain[1]/grain[2],rate=grain[0]*(1+grain[3]*p),age=(grain[1]*rate%1)/rate;pulse=Math.exp(-age*(2200+rate*1.4))*Math.pow(1-p,.28);}
@@ -1439,22 +1648,28 @@ class ArchitectureEngine{
         const a0=path.points[0];
         const partial=clamp(part.progress*paths.length-i,0,1),n=(path.points.length-1)*partial,points=path.points.map(v=>transformStructure(v,part.motion,this.motionTime,this.warp));
         const first=projectPoint(points[0],p),density=first?(p.perspective?p.focal/first[2]:p.scale):10;if(path.tag==='micro'&&density<7)continue;
+        if(path.tag==='sphere'){const clip=clipDrawingSegment(points[0],points[0],p);if(first&&clip)spheres.push({x:first[0],y:first[1],r:Math.max(.45,.12*density),opacity:Math.min(.95,part.opacity*clip.opacity)});continue;}
+        if(path.tag==='capsule'){const clip=clipDrawingSegment(points[0],points[1],p),segment=clip?projectSegment(clip.a,clip.b,p):null;if(segment)capsules.push({a:segment[0],b:segment[1],r:Math.max(.18,path.radius*density),opacity:Math.min(.95,part.opacity*clip.opacity)});continue;}
         const depthFade=first?mix(1,clamp(145/first[2],.32,1),p.viewWeights[0]):1;let opacity=part.opacity*depthFade*(1+Math.exp(-Math.abs(i/paths.length-part.progress)*120)*pulse*.6);if(a0[2]>1)opacity*=mix(1,.48,p.viewWeights[1]);if(a0[1]<-20)opacity*=mix(1,.22,p.viewWeights[2]);
-        const util=this.pathUtilization(path,part.chunk.entity),heat=this.analysisBlend>.001?Math.round(util*30)/30:-1;
+        const util=this.pathUtilization(path,part.chunk.entity,part.motion),heat=this.analysisBlend>.001?Math.round(util*30)/30:-1;
         for(let j=0;j<n;j++){
-          const A=points[j],q=points[j+1];if(!q)break;const B=j+1>n?A.map((v,k)=>mix(v,q[k],n-j)):q,clip=clipDrawingSegment(A,B,p);if(!clip)continue;const segment=projectSegment(clip.a,clip.b,p);if(!segment)continue;const[a,b]=segment;
+          const A=points[j],q=points[j+1];if(!q)break;const B=j+1>n?A.map((v,k)=>mix(v,q[k],n-j)):q,damage=part.motion.damage,mid=path.points[j].map((v,k)=>(v+path.points[j+1][k])/2),broken=path.structuralRole&&damage&&Math.hypot(...mid.map((v,k)=>v-damage.point[k]))<.7?damage.strength:0,pieces=broken?[[A,A.map((v,k)=>mix(v,B[k],.5-broken*.16))],[A.map((v,k)=>mix(v,B[k],.5+broken*.16)),B]]:[[A,B]];
+          for(const[U,V]of pieces){const clip=clipDrawingSegment(U,V,p);if(!clip)continue;const segment=projectSegment(clip.a,clip.b,p);if(!segment)continue;const[a,b]=segment;
           if(Math.max(a[0],b[0])<0||Math.min(a[0],b[0])>w||Math.max(a[1],b[1])<0||Math.min(a[1],b[1])>h)continue;
           const bin=clamp(Math.round(opacity*clip.opacity*16),1,26),key=`${path.style}/${bin}/${heat}`;let bucket=buckets.get(key);
           if(!bucket){bucket={path:new Path2D(),style:path.style,opacity:bin/16,color:this.inkColor(heat,INK[path.style]*bin/16),d:record?[]:null};buckets.set(key,bucket);}
           bucket.path.moveTo(...a);bucket.path.lineTo(...b);if(record)bucket.d.push(`M${a[0].toFixed(2)} ${a[1].toFixed(2)}L${b[0].toFixed(2)} ${b[1].toFixed(2)}`);
+          }
         }
       }
     }
-    if(ctx){ctx.save();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle='#050505';ctx.fillRect(0,0,w,h);ctx.lineCap='butt';ctx.lineJoin='miter';ctx.globalCompositeOperation='lighten';for(const b of buckets.values()){ctx.strokeStyle=`rgb(${b.color.join(',')})`;ctx.lineWidth=WIDTH[b.style]*this.params.weight;ctx.stroke(b.path);}ctx.globalCompositeOperation='source-over';this.drawLabels(ctx,texts);this.drawFurniture(ctx);ctx.restore();}
+    if(ctx){ctx.save();ctx.setTransform(this.dpr,0,0,this.dpr,0,0);ctx.fillStyle='#050505';ctx.fillRect(0,0,w,h);ctx.lineCap='butt';ctx.lineJoin='miter';ctx.globalCompositeOperation='lighten';for(const b of buckets.values()){ctx.strokeStyle=`rgb(${b.color.join(',')})`;ctx.lineWidth=WIDTH[b.style]*this.params.weight;ctx.stroke(b.path);}ctx.globalCompositeOperation='source-over';ctx.lineCap='round';for(const c of capsules){ctx.globalAlpha=c.opacity;ctx.strokeStyle='#c1c1bb';ctx.lineWidth=c.r*2;ctx.beginPath();ctx.moveTo(...c.a);ctx.lineTo(...c.b);ctx.stroke();}for(const s of spheres){const g=ctx.createRadialGradient(s.x-s.r*.3,s.y-s.r*.35,s.r*.1,s.x,s.y,s.r);g.addColorStop(0,'#ddd');g.addColorStop(1,'#555');ctx.globalAlpha=s.opacity;ctx.fillStyle=g;ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.fill();}ctx.globalAlpha=1;this.drawLabels(ctx,texts);this.drawFurniture(ctx);ctx.restore();}
     if(record){
       const elements=[`<rect width="${w}" height="${h}" fill="#050505"/>`];for(const b of buckets.values())elements.push(`<path d="${b.d.join('')}" fill="none" stroke="rgb(${b.color.join(',')})" style="mix-blend-mode:lighten" stroke-width="${(WIDTH[b.style]*this.params.weight).toFixed(4)}"/>`);
+      for(const c of capsules)elements.push(`<path d="M${c.a[0].toFixed(2)} ${c.a[1].toFixed(2)}L${c.b[0].toFixed(2)} ${c.b[1].toFixed(2)}" fill="none" stroke="#c1c1bb" stroke-width="${(c.r*2).toFixed(3)}" stroke-linecap="round" opacity="${c.opacity.toFixed(3)}"/>`);
       for(const t of texts)elements.push(`<text x="${t.x.toFixed(2)}" y="${t.y.toFixed(2)}" fill="#e1e1dc" fill-opacity="${t.opacity.toFixed(3)}" font-family="monospace" font-size="${t.size.toFixed(2)}" text-anchor="middle" dominant-baseline="middle">${escapeXML(t.text)}</text>`);
-      elements.push(this.furnitureSVG());return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(w)}" height="${Math.round(h)}" viewBox="0 0 ${w} ${h}"><title>設計予測不能化 — Keigo Yoshida</title><desc>Seed ${this.seed.toString(16)} / revision ${this.revisions} / rule ${this.ruleEpoch}. Continuously mutating spatial grammars.</desc>${elements.join('')}</svg>`;
+      elements.push('<defs><radialGradient id="head-sphere" cx="35%" cy="30%" r="70%"><stop offset="0" stop-color="#ddd"/><stop offset="1" stop-color="#555"/></radialGradient></defs>');for(const s of spheres)elements.push(`<circle cx="${s.x.toFixed(2)}" cy="${s.y.toFixed(2)}" r="${s.r.toFixed(3)}" fill="url(#head-sphere)" opacity="${s.opacity.toFixed(3)}"/>`);
+      elements.push(this.furnitureSVG());return `<svg xmlns="http://www.w3.org/2000/svg" width="${Math.round(w)}" height="${Math.round(h)}" viewBox="0 0 ${w} ${h}"><title>unpredictable instability — Keigo Yoshida</title><desc>Seed ${this.seed.toString(16)} / revision ${this.revisions} / rule ${this.ruleEpoch}. Continuously mutating spatial grammars.</desc>${elements.join('')}</svg>`;
     }
   }
   furniture(){
@@ -1464,10 +1679,10 @@ class ArchitectureEngine{
     return{lines,texts};
   }
   drawFurniture(ctx){
-    if(this.analysisBlend>.3){ctx.fillStyle='#888';ctx.font='9px Georgia,serif';ctx.textAlign='left';ctx.fillText('GRAVITY SCREEN · UTILIZATION 0 — 1 · NOT A DESIGN CERTIFICATION',18,this.h-76);}
+    if(this.analysisBlend>.3){ctx.fillStyle='#888';ctx.font='9px Georgia,serif';ctx.textAlign='left';ctx.fillText('REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00',18,this.h-76);}
     if(!this.params.dimensions)return;const{lines,texts}=this.furniture();ctx.strokeStyle='#555';ctx.lineWidth=.2;ctx.beginPath();for(const line of lines){ctx.moveTo(...line[0]);for(let i=1;i<line.length;i++)ctx.lineTo(...line[i]);}ctx.stroke();ctx.fillStyle='#777';ctx.textAlign='left';ctx.textBaseline='alphabetic';for(const t of texts){ctx.font=`${t.size}px Georgia,serif`;ctx.fillText(t.text,t.x,t.y);}
   }
-  furnitureSVG(){const note=this.analysisBlend>.3?`<text x="18" y="${this.h-76}" fill="#888" font-size="9" font-family="Georgia,serif">GRAVITY SCREEN · UTILIZATION 0 — 1 · NOT A DESIGN CERTIFICATION</text>`:'';if(!this.params.dimensions)return note;const{lines,texts}=this.furniture();return note+`<g fill="none" stroke="#555" stroke-width=".35"><path d="${lines.map(l=>l.map((p,i)=>`${i?'L':'M'}${p[0]} ${p[1]}`).join('')).join('')}"/></g><g fill="#777" font-family="Georgia,serif">${texts.map(t=>`<text x="${t.x}" y="${t.y}" font-size="${t.size}">${escapeXML(t.text)}</text>`).join('')}</g>`;}
+  furnitureSVG(){const note=this.analysisBlend>.3?`<text x="18" y="${this.h-76}" fill="#888" font-size="9" font-family="Georgia,serif">REDUCED MODEL · LOAD / CAPACITY · LIMIT 1.00</text>`:'';if(!this.params.dimensions)return note;const{lines,texts}=this.furniture();return note+`<g fill="none" stroke="#555" stroke-width=".35"><path d="${lines.map(l=>l.map((p,i)=>`${i?'L':'M'}${p[0]} ${p[1]}`).join('')).join('')}"/></g><g fill="#777" font-family="Georgia,serif">${texts.map(t=>`<text x="${t.x}" y="${t.y}" font-size="${t.size}">${escapeXML(t.text)}</text>`).join('')}</g>`;}
   async png(){
     const out=document.createElement('canvas'),ratio=Math.min(4,Math.max(2,3200/this.w));out.width=Math.round(this.w*ratio);out.height=Math.round(this.h*ratio);const ctx=out.getContext('2d',{alpha:false}),previous=this.dpr;this.dpr=ratio;
     try{if(this.audio?.running&&this.currentFrame){ctx.drawImage(this.currentFrame.canvas,0,0,out.width,out.height);}else if(this.gpu){const canvas=document.createElement('canvas');canvas.width=out.width;canvas.height=out.height;const renderer=new GLArchitectureRenderer(canvas);try{const parts=this.scene(),p=this.projection();this.renderGPU(renderer,parts,p);ctx.drawImage(canvas,0,0);ctx.setTransform(ratio,0,0,ratio,0,0);this.drawLabels(ctx,this.collectLabels(parts,p));this.drawFurniture(ctx);}finally{renderer.destroy();}}else this.renderCPU(ctx,false,this.scene(),this.projection());}finally{this.dpr=previous;}
@@ -1495,21 +1710,140 @@ class ArchitectureEngine{
 const $=id=>document.getElementById(id);
 let language='ja',engine,lastStats=null,toastTimer,audio=new SynchronizedAudio(),muted=false;
 const copy={
-  ja:{title:'設計予測不能化',subtitle:'a drawing without a final state',about:'この作品について',time:'時間',speed:'生成速度',pause:'一時停止',resume:'生成を再開',structure:'構造と細部',population:'構成要素',detail:'精細度',weight:'線の太さ',dimensions:'寸法・注記',hatching:'ハッチ',change:'自律的な変更',divergence:'逸脱の度合い',memory:'図面の残存',note:'描く。消す。接続を変える。\n完成する前に、次の設計へ。',view:'視点',axon:'立体',plan:'平面',section:'断面',rotation:'自動回転',resetCamera:'視点を戻す',regenerate:'新しく生成する',save:'図面を保存',drawing:'描画',remaining:'残存',revision:'変更',drag:'回転',pan:'移動',zoom:'拡大',pauseShort:'一時停止',hide:'表示を隠す',structures:'structures',strokes:'strokes',revisions:'revisions',running:'設計中',paused:'一時停止中',saved:'図面を保存しました',saveFailed:'保存できませんでした。もう一度お試しください。',newDrawing:'新しい設計を始めました',aboutBody:'設計は、まだ存在しないものを決めるために描かれる。ここでは、その線が次の線によって絶えず書き換えられる。壁は分岐し、階段は接続を失い、断面は別の空間の平面になる。',aboutBody2:'線を描く規則はある。しかし、完成図はない。構造、寸法、細部を生成しながら、その整合性もまた変更され続ける。残された旧図と新しい図が重なり、設計は確定することなく続いていく。',aboutControls:'ドラッグで回転、Shift＋ドラッグで移動。スクロールやピンチで拡大。平面・断面への切り替えや、速度・精細度の調整ができます。PNGとSVGで、その瞬間の図面を保存できます。'},
-  en:{title:'Design Unpredictability',subtitle:'a drawing without a final state',about:'About this work',time:'Time',speed:'Drawing speed',pause:'Pause',resume:'Resume',structure:'Structure & detail',population:'Structures',detail:'Detail density',weight:'Line weight',dimensions:'Dimensions',hatching:'Hatching',change:'Autonomous revision',divergence:'Divergence',memory:'Residual drawing',note:'Draw. Erase. Reconnect.\nAnother design, before completion.',view:'View',axon:'Spatial',plan:'Plan',section:'Section',rotation:'Auto rotation',resetCamera:'Reset view',regenerate:'Generate anew',save:'Save drawing',drawing:'Drawing',remaining:'Residual',revision:'Revision',drag:'orbit',pan:'pan',zoom:'zoom',pauseShort:'pause',hide:'hide UI',structures:'structures',strokes:'strokes',revisions:'revisions',running:'Designing',paused:'Paused',saved:'Drawing saved',saveFailed:'Unable to save. Please try again.',newDrawing:'A new drawing has begun',aboutBody:'A design drawing usually determines something that does not yet exist. Here, each line is continually rewritten by another. Walls branch, stairs lose their connections, and a section becomes the plan of another space.',aboutBody2:'There are rules for drawing, but no final drawing. Structure, dimensions and details emerge while their consistency is continuously revised. Earlier and later drawings coexist. Design continues without arriving at a fixed state.',aboutControls:'Drag to orbit; Shift-drag to pan. Scroll or pinch to zoom. Switch between spatial, plan and section views, and change the speed and density of detail. Save a moment of the drawing as a PNG or a vector SVG.'}
+  "ja": {
+    "title": "unpredictable instability",
+    "subtitle": "architecture seeking its limits",
+    "about": "この作品について",
+    "time": "時間",
+    "speed": "生成速度",
+    "pause": "一時停止",
+    "resume": "生成を再開",
+    "structure": "構造と細部",
+    "population": "構成単位",
+    "detail": "精細度",
+    "weight": "線の太さ",
+    "dimensions": "寸法・注記",
+    "hatching": "ハッチ",
+    "change": "自律的な変更",
+    "divergence": "分岐の自由度",
+    "memory": "図面の残存",
+    "note": "安定から、不安定へ。\n限界を超えたら少し戻り、別の変容へ。",
+    "view": "視点",
+    "axon": "立体",
+    "plan": "平面",
+    "section": "断面",
+    "rotation": "カメラの運動",
+    "resetCamera": "視点を戻す",
+    "regenerate": "新しく生成する",
+    "save": "図面を保存",
+    "drawing": "描画",
+    "remaining": "残存",
+    "revision": "変更",
+    "drag": "回転",
+    "pan": "移動",
+    "zoom": "拡大",
+    "pauseShort": "一時停止",
+    "hide": "表示を隠す",
+    "structures": "units",
+    "strokes": "strokes",
+    "revisions": "branches",
+    "running": "設計中",
+    "paused": "一時停止中",
+    "saved": "図面を保存しました",
+    "saveFailed": "保存できませんでした。もう一度お試しください。",
+    "newDrawing": "新しい設計を始めました",
+    "aboutBody": "密度の高い空間設計図が、接続を保ちながらmorphingする。積層する床、吹抜けを巡る階段、開口を持つ壁、特異な曲面と無数の接合。安定した形から、あえて不安定な美しさへ向かう。",
+    "aboutBody2": "仮定した荷重・断面による縮約モデルで、変容に伴う負担を追う。モデル上の限界を超えると部材の一部が破断し、直前の形へ少し戻って、異なる方向を探す。これは実際の破壊解析や、現実に建てられることの保証ではない。",
+    "aboutControls": "構成単位は3〜100。人物はゆっくり歩き、頭は一つの球として描かれる。図面を上から下へ走査し、1〜10kHzへ音響化する。走査速度のランダム切り替えも、音と同じ位相時計を使う。接合・地震・風・地盤・法規は未検証。",
+    "flight": "自律カメラ",
+    "ferocity": "不安定さへの駆動",
+    "people": "歩行者",
+    "sound": "図面の音響化",
+    "soundEnable": "音を開始",
+    "soundMute": "音を消す",
+    "soundUnmute": "音を戻す",
+    "volume": "音量",
+    "onsets": "走査速度",
+    "syncOffset": "映像タイミング",
+    "audioNote": "上 → 下：走査する時間\n左 → 右：1,000 → 10,000 Hz",
+    "audioFailed": "音を開始できませんでした。ChromeまたはSafariで開き直してください。",
+    "sequence": "投影シーケンス",
+    "analysis": "モデル荷重図",
+    "scanRandom": "走査速度をランダムに",
+    "seeking": "不安定さを探索中",
+    "yielding": "モデル限界・破断",
+    "returning": "少し戻して再探索"
+  },
+  "en": {
+    "title": "unpredictable instability",
+    "subtitle": "architecture seeking its limits",
+    "about": "About this work",
+    "time": "Time",
+    "speed": "Drawing speed",
+    "pause": "Pause",
+    "resume": "Resume",
+    "structure": "Structure & detail",
+    "population": "Composition units",
+    "detail": "Detail density",
+    "weight": "Line weight",
+    "dimensions": "Dimensions",
+    "hatching": "Hatching",
+    "change": "Autonomous revision",
+    "divergence": "Branch freedom",
+    "memory": "Residual drawing",
+    "note": "From stability, towards instability.\nCross a limit. Return a little. Evolve elsewhere.",
+    "view": "View",
+    "axon": "Spatial",
+    "plan": "Plan",
+    "section": "Section",
+    "rotation": "Camera motion",
+    "resetCamera": "Reset view",
+    "regenerate": "Generate anew",
+    "save": "Save drawing",
+    "drawing": "Drawing",
+    "remaining": "Residual",
+    "revision": "Revision",
+    "drag": "orbit",
+    "pan": "pan",
+    "zoom": "zoom",
+    "pauseShort": "pause",
+    "hide": "hide UI",
+    "structures": "units",
+    "strokes": "strokes",
+    "revisions": "branches",
+    "running": "Designing",
+    "paused": "Paused",
+    "saved": "Drawing saved",
+    "saveFailed": "Unable to save. Please try again.",
+    "newDrawing": "A new drawing has begun",
+    "aboutBody": "A dense spatial drawing morphs while its connections persist: layered floors, stairs circling voids, pierced walls, singular surfaces and minute joints. Stable forms deliberately approach unstable beauty.",
+    "aboutBody2": "A reduced model with assumed gravity loads and sections follows increasing demand. When its limit is exceeded, a member ruptures, the form returns a little, and another branch is explored. This is neither a real fracture analysis nor proof of constructability.",
+    "aboutControls": "Choose 3–100 units. Refined figures walk slowly with one spherical head. The drawing is scanned top to bottom into 1–10 kHz sound. Random scan speeds use the same integrated phase clock for image and sound. Connections, earthquakes, wind, ground and code compliance are unverified.",
+    "flight": "Autonomous camera",
+    "ferocity": "Instability drive",
+    "people": "Pedestrians",
+    "sound": "Drawing sonification",
+    "soundEnable": "Enable sound",
+    "soundMute": "Mute sound",
+    "soundUnmute": "Unmute sound",
+    "volume": "Volume",
+    "onsets": "Scan speed",
+    "syncOffset": "Visual timing",
+    "audioNote": "Top → bottom: scan time\nLeft → right: 1,000 → 10,000 Hz",
+    "audioFailed": "Unable to start audio. Open this page in Chrome or Safari.",
+    "sequence": "View sequence",
+    "analysis": "Model load map",
+    "scanRandom": "Random scan speed",
+    "seeking": "Seeking instability",
+    "yielding": "Model limit / rupture",
+    "returning": "Returning / branching"
+  }
 };
-Object.assign(copy.ja,{rotation:'カメラの運動',flight:'自律カメラ',ferocity:'変形の強さ',people:'歩行者',sound:'音響',soundEnable:'音を開始',soundMute:'音を消す',soundUnmute:'音を戻す',volume:'音量',onsets:'onset 密度',syncOffset:'映像タイミング',audioNote:'線の発生と切断を、音の粒へ。',audioFailed:'音を開始できませんでした。ChromeまたはSafariで開き直してください。',aboutBody:'設計の規則が交叉し、変異する。折られた床、編まれた通路、分岐する架構、ねじれる積層。それぞれが別の構造へ変わり、重なり、結び直され続ける。',aboutBody2:'100の構造と、そこを歩く人。尺度を残しながら、面・空洞・動線の関係は確定しない。カメラは全景から内部へ進み、見ていた図面の中に、次の空間を見つける。',aboutControls:'「音を開始」で、線の生成と変更が短いクリックや純音の粒になる。音の出力を共通の時計として映像を進める。ドラッグで回転、Shift＋ドラッグで移動。操作後は自律カメラへ戻ります。PNG・SVGでその瞬間を保存できます。'});
-Object.assign(copy.en,{rotation:'Camera motion',flight:'Autonomous camera',ferocity:'Deformation',people:'Pedestrians',sound:'Sound',soundEnable:'Enable sound',soundMute:'Mute sound',soundUnmute:'Unmute sound',volume:'Volume',onsets:'Onset density',syncOffset:'Visual timing',audioNote:'The emergence and erasure of lines, as grains of sound.',audioFailed:'Unable to start audio. Open this page in Chrome or Safari.',aboutBody:'Rules of design cross and mutate: folded floors, braided paths, branching frames and twisting strata. Each changes into another structure, overlaps it and reconnects.',aboutBody2:'One hundred structures, and people walking through them. Human scale persists while the relationships between surfaces, voids and routes remain unsettled. The camera travels from the whole into its interior, discovering another space within the drawing.',aboutControls:'Enable sound to hear line generation and revisions as dense clicks and pure tones. Visual time follows the audio output clock. Drag to orbit; Shift-drag to pan. The autonomous camera resumes after manual interaction. Save a moment as a PNG or vector SVG.'});
-copy.ja.sequence='投影シーケンス';copy.en.sequence='View sequence';
-copy.ja.aboutBody='鋭い直線、曲率が連続する面、偏心する空洞。直線群が曲面を生み、片持ちの床を曲線の通路が横切る。密度の高い架構と大きく空いた場所、その非対称な釣り合いもまた変化していく。';
-copy.en.aboutBody='Sharp straight lines, continuously changing curvature, and off-centre voids. Straight rulings give rise to curved surfaces; curving routes cross cantilevered floors. Dense frames and large empty spaces find changing, asymmetric equilibria.';
-Object.assign(copy.ja,{population:'構成単位',ferocity:'再設計の変化量',onsets:'走査速度',analysis:'重力荷重図',structures:'units',sound:'図面の音響化',audioNote:'上 → 下：走査する時間\n左 → 右：1,000 → 10,000 Hz',aboutBody:'尖点、鞍点、曲率が集中する線。数学的な特異性を有限の曲率へ正則化し、基礎・柱・梁へつなぐ。少数の構成単位の中で、直線と非線形の曲面、非対称の釣り合いを探り続ける。',aboutBody2:'図面全体を上から下へ繰り返し走査し、横位置を1,000〜10,000 Hz、明るさを振幅として逆STFTで再合成する。音と対応する描画フレームを出力時計に合わせて表示する。18人の歩行者と、その一人を追うショットも含まれる。',aboutControls:'構成単位は3まで減らせます。重力荷重図は、仮定した荷重と断面による一次スクリーニングです。接合、地震・風、地盤、施工・法規への適合は未検証で、着工可能性や構造安全性の証明ではありません。実施には建築家・構造設計者による検討が必要です。'});
-Object.assign(copy.en,{population:'Composition units',ferocity:'Design variation',onsets:'Scan speed',analysis:'Gravity load map',structures:'units',sound:'Drawing sonification',audioNote:'Top → bottom: scan time\nLeft → right: 1,000 → 10,000 Hz',aboutBody:'Cusps, saddles and concentrated curvature. Mathematical singularities are regularized to finite curvature and connected to foundations, columns and beams. A small ensemble explores straight lines, nonlinear surfaces and asymmetric balance.',aboutBody2:'The complete drawing is scanned from top to bottom. Horizontal position maps to 1,000–10,000 Hz and brightness to amplitude, resynthesized by inverse STFT. Corresponding drawing frames follow the audio output clock. Eighteen pedestrians walk through the spaces, with occasional tracking shots.',aboutControls:'Reduce the composition to three units. The gravity map is a preliminary screen using assumed loads and sections. Connections, earthquake and wind response, ground conditions, construction and code compliance are not verified. This is not a certification of safety or permission to build; implementation requires architectural and structural engineering review.'});
 function t(key){return copy[language][key]??key;}
 function setLanguage(lang){
   language=lang;document.documentElement.lang=lang;
   document.querySelectorAll('[data-t]').forEach(el=>{el.textContent=t(el.dataset.t);});
-  document.querySelector('h1').classList.toggle('long-title',lang==='en');
+  document.querySelector('h1').classList.add('long-title');
   $('lang-en').setAttribute('aria-pressed',String(lang==='en'));$('lang-jp').setAttribute('aria-pressed',String(lang==='ja'));
   document.title=`${t('title')} — Keigo Yoshida`;
   if(lastStats)showStats(lastStats);
@@ -1520,15 +1854,17 @@ function setLanguage(lang){
 function showStats(stats){
   lastStats=stats;
   $('seed').textContent=stats.seed;$('structure-count').textContent=stats.structures;$('stroke-count').textContent=stats.strokes.toLocaleString('en-US');
-  $('revision-count').textContent=stats.revisions.toLocaleString('en-US');$('revision-meta').textContent=`REV. ${String(stats.revisions).padStart(4,'0')} / RULE ${String(stats.rules??0).padStart(4,'0')}`;
+  $('revision-count').textContent=stats.revisions.toLocaleString('en-US');$('revision-meta').textContent=`BRANCH ${String(stats.revisions).padStart(4,'0')} / MODEL ${(stats.loadRatio??0).toFixed(2)}`;
+  $('instability-state').textContent=(stats.instabilityMode??'seeking').toUpperCase();$('instability-load').textContent=`${(stats.loadRatio??0).toFixed(2)} / 1.00`;
+  $('scan-live').textContent=`${audio.randomScan?'RANDOM · ':''}${audio.scanRate(audio.running?audio.lastClock:stats.time).toFixed(2)} scans/s`;
   const seconds=Math.floor(stats.time);$('elapsed').textContent=`${String(Math.floor(seconds/60)).padStart(2,'0')}:${String(seconds%60).padStart(2,'0')}`;
-  $('status-label').textContent=t(stats.paused?'paused':'running');$('status-dot').classList.toggle('paused',stats.paused);
+  $('status-label').textContent=t(stats.paused?'paused':stats.instabilityMode??'running');$('status-dot').classList.toggle('paused',stats.paused);
   $('pause').setAttribute('aria-pressed',String(stats.paused));$('pause').firstElementChild.textContent=t(stats.paused?'resume':'pause');$('pause-symbol').textContent=stats.paused?'▷':'Ⅱ';
   if(stats.view){document.querySelectorAll('[data-view]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.view===stats.view)));updateViewLabel();}
 }
 function updateViewLabel(){
   if(!engine)return;
-  const label=engine.sequenceShot==='follow'?'WALK / TRACKING':engine.sequenceShot==='analysis'||engine.params.analysis?'GRAVITY / PRELIMINARY SCREEN':({axon:'SPATIAL / FLIGHT',plan:'PLAN / LOWER LEVEL',section:'SECTION / OPEN CUT'})[engine.view];
+  const label=engine.instability?.mode==='yielding'?'YIELD / RUPTURE':engine.instability?.mode==='returning'?'RETURN / NEXT BRANCH':engine.sequenceShot==='follow'?'WALK / TRACKING':engine.sequenceShot==='analysis'||engine.params.analysis?'LOAD / REDUCED MODEL':({axon:'SPATIAL / MORPHING',plan:'PLAN / LOWER LEVEL',section:'SECTION / OPEN CUT'})[engine.view];
   $('view-label').textContent=(engine.params.sequence?'SEQUENCE / ':'')+label;
   document.querySelector('[data-t="drag"]').textContent=t(engine.view==='axon'?'drag':'pan');
 }
@@ -1544,7 +1880,7 @@ function updateSoundUI(){
 }
 async function toggleSound(){
   $('audio-start').disabled=true;$('sound-toggle').disabled=true;
-  try{if(!audio.running){audio.setVolume(Number($('volume').value));audio.setDensity(Number($('onsets').value));audio.offset=Number($('syncOffset').value)/1000;await audio.start(engine.playhead);engine.attachAudio(audio);if(engine.paused)await audio.pause(true);muted=false;}else{muted=!muted;await audio.mute(muted);}updateSoundUI();}
+  try{if(!audio.running){audio.setVolume(Number($('volume').value));audio.setDensity(Number($('onsets').value));audio.setRandom($('scan-random').getAttribute('aria-pressed')==='true');audio.offset=Number($('syncOffset').value)/1000;await audio.start(engine.playhead);engine.attachAudio(audio);if(engine.paused)await audio.pause(true);muted=false;}else{muted=!muted;await audio.mute(muted);}updateSoundUI();}
   catch(error){console.error(error);audio.destroy();audio=new SynchronizedAudio();toast(t('audioFailed'));}
   finally{$('audio-start').disabled=false;$('sound-toggle').disabled=false;}
 }
@@ -1555,7 +1891,7 @@ async function save(type){
   const button=$(`save-${type}`);button.disabled=true;
   try{
     const blob=type==='png'?await engine.png():engine.svg(),url=URL.createObjectURL(blob),a=document.createElement('a');
-    a.href=url;a.download=`design-unpredictability-${lastStats.seed}-r${lastStats.revisions}.${type}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),20000);toast(t('saved'));
+    a.href=url;a.download=`unpredictable-instability-${lastStats.seed}-r${lastStats.revisions}.${type}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),20000);toast(t('saved'));
   }catch(error){console.error(error);toast(t('saveFailed'));}finally{button.disabled=false;}
 }
 function initialize(){
@@ -1576,6 +1912,7 @@ function initialize(){
   $('audio-start').addEventListener('click',toggleSound);$('sound-toggle').addEventListener('click',toggleSound);
   $('volume').addEventListener('input',()=>{const v=Number($('volume').value);audio.setVolume(v);$('volume-value').textContent=`${Math.round(v*100)}%`;});
   $('onsets').addEventListener('input',()=>{const v=Number($('onsets').value);audio.setDensity(v);$('onsets-value').textContent=`${v.toFixed(1)} scans/s`;});
+  $('scan-random').addEventListener('click',()=>{const value=$('scan-random').getAttribute('aria-pressed')!=='true';$('scan-random').setAttribute('aria-pressed',String(value));audio.setRandom(value);});
   $('syncOffset').addEventListener('input',()=>{const v=Number($('syncOffset').value);audio.offset=v/1000;$('syncOffset-value').textContent=`${v>0?'+':''}${v} ms`;});
   $('flight').addEventListener('click',()=>{const v=!engine.params.flight;engine.setParam('flight',v);$('flight').setAttribute('aria-pressed',String(v));});
   $('sequence').addEventListener('click',()=>{const v=!engine.params.sequence;engine.setParam('sequence',v);$('sequence').setAttribute('aria-pressed',String(v));updateViewLabel();});
@@ -1609,8 +1946,8 @@ try{initialize();}catch(error){
 </head>
 <body>
   <header class="masthead">
-    <h1 data-t="title">設計予測不能化</h1>
-    <span class="subtitle" data-t="subtitle">a drawing without a final state</span>
+    <h1 class="long-title" data-t="title">unpredictable instability</h1>
+    <span class="subtitle" data-t="subtitle">architecture seeking its limits</span>
     <a class="reference-link" href="https://keigoyoshida.jp/reference-mapping.html" target="_blank" rel="noopener">Latent References</a>
     <nav aria-label="Main navigation">
       <button id="about-open" data-t="about">この作品について</button>
@@ -1629,24 +1966,24 @@ try{initialize();}catch(error){
       </section>
       <section>
         <h2 data-t="structure">構造と細部</h2>
-        <label for="population"><span data-t="population">構成要素</span><output id="population-value">6</output></label>
-        <input id="population" type="range" min="3" max="100" step="1" value="6">
+        <label for="population"><span data-t="population">構成要素</span><output id="population-value">7</output></label>
+        <input id="population" type="range" min="3" max="100" step="1" value="7">
         <div class="range-limits"><span>3</span><span>100</span></div>
-        <label for="detail"><span data-t="detail">精細度</span><output id="detail-value">2.00×</output></label>
-        <input id="detail" type="range" min=".5" max="4" step=".1" value="2">
-        <label for="weight"><span data-t="weight">線の太さ</span><output id="weight-value">0.140</output></label>
-        <input id="weight" type="range" min=".001" max=".5" step=".001" value=".14">
-        <div class="toggle-row"><button id="dimensions" class="toggle" aria-pressed="false" data-t="dimensions">寸法・注記</button><button id="hatching" class="toggle" aria-pressed="false" data-t="hatching">ハッチ</button></div>
+        <label for="detail"><span data-t="detail">精細度</span><output id="detail-value">2.80×</output></label>
+        <input id="detail" type="range" min=".5" max="4" step=".1" value="2.8">
+        <label for="weight"><span data-t="weight">線の太さ</span><output id="weight-value">0.180</output></label>
+        <input id="weight" type="range" min=".001" max=".5" step=".001" value=".18">
+        <div class="toggle-row"><button id="dimensions" class="toggle" aria-pressed="true" data-t="dimensions">寸法・注記</button><button id="hatching" class="toggle" aria-pressed="true" data-t="hatching">ハッチ</button></div>
       </section>
       <section>
         <h2 data-t="change">自律的な変更</h2>
-        <label for="divergence"><span data-t="divergence">逸脱の度合い</span><output id="divergence-value">0.72</output></label>
+        <label for="divergence"><span data-t="divergence">分岐の自由度</span><output id="divergence-value">0.72</output></label>
         <input id="divergence" type="range" min="0" max="1" step=".01" value=".72">
-        <label for="ferocity"><span data-t="ferocity">再設計の変化量</span><output id="ferocity-value">0.65×</output></label>
-        <input id="ferocity" type="range" min="0" max="2" step=".05" value=".65">
+        <label for="ferocity"><span data-t="ferocity">不安定さへの駆動</span><output id="ferocity-value">1.10×</output></label>
+        <input id="ferocity" type="range" min="0" max="2" step=".05" value="1.1">
         <label for="memory"><span data-t="memory">図面の残存</span><output id="memory-value">0 s</output></label>
         <input id="memory" type="range" min="0" max="2" step=".1" value="0">
-        <p class="panel-note" data-t="note">描く。消す。接続を変える。<br>完成する前に、次の設計へ。</p>
+        <div class="instability-readout"><span id="instability-state">SEEKING</span><span id="instability-load">0.00 / 1.00</span></div><p class="panel-note" data-t="note">安定から、不安定へ。<br>限界を超えたら少し戻り、別の変容へ。</p>
       </section>
       <section>
         <h2 data-t="view">視点</h2>
@@ -1654,12 +1991,12 @@ try{initialize();}catch(error){
         <div class="toggle-row view-toggles"><button id="flight" class="toggle" aria-pressed="true" data-t="flight">自律カメラ</button><button id="sequence" class="toggle" aria-pressed="true" data-t="sequence">投影シーケンス</button></div>
         <label for="rotation"><span data-t="rotation">カメラの運動</span><output id="rotation-value">0.85×</output></label>
         <input id="rotation" type="range" min="0" max="2" step=".05" value=".85">
-        <label for="people"><span data-t="people">歩行者</span><output id="people-value">18</output></label>
-        <input id="people" type="range" min="0" max="48" step="1" value="18">
+        <label for="people"><span data-t="people">歩行者</span><output id="people-value">24</output></label>
+        <input id="people" type="range" min="0" max="48" step="1" value="24">
         <button id="reset-camera" class="text-action"><span data-t="resetCamera">視点を戻す</span><span aria-hidden="true">⌖</span></button>
       </section>
       <section>
-        <button id="analysis" class="toggle" aria-pressed="false" data-t="analysis">重力荷重図</button>
+        <button id="analysis" class="toggle" aria-pressed="false" data-t="analysis">モデル荷重図</button>
       </section>
       <section>
         <h2 data-t="sound">図面の音響化</h2>
@@ -1668,6 +2005,7 @@ try{initialize();}catch(error){
         <input id="volume" type="range" min="0" max=".8" step=".01" value=".24">
         <label for="onsets"><span data-t="onsets">走査速度</span><output id="onsets-value">6 scans/s</output></label>
         <input id="onsets" type="range" min="1" max="20" step=".5" value="6">
+        <button id="scan-random" class="toggle scan-random" aria-pressed="true" data-t="scanRandom">走査速度をランダムに</button><output id="scan-live" class="scan-live">RANDOM · 6.00 scans/s</output>
         <label for="syncOffset"><span data-t="syncOffset">映像タイミング</span><output id="syncOffset-value">0 ms</output></label>
         <input id="syncOffset" type="range" min="-150" max="150" step="1" value="0">
         <p class="panel-note" data-t="audioNote">上 → 下：走査する時間<br>左 → 右：1,000 → 10,000 Hz</p>
@@ -1688,8 +2026,8 @@ try{initialize();}catch(error){
       <div id="error-message" class="error-message" hidden role="alert"></div>
     </div>
   </main>
-  <footer class="statusbar"><div class="run-status"><i id="status-dot"></i><span id="status-label">設計中</span><span id="audio-status">SILENT</span></div><div class="status-count"><span><strong id="structure-count">6</strong> <span data-t="structures">structures</span></span><span class="divider">/</span><span><strong id="stroke-count">—</strong> <span data-t="strokes">strokes</span></span><span class="revision-stat"><span class="divider">/</span><strong id="revision-count">0</strong> <span data-t="revisions">revisions</span></span></div><div class="clock"><span id="elapsed">00:00</span><span class="infinity">∞</span></div></footer>
-  <dialog id="about-dialog" aria-labelledby="about-title"><button id="about-close" class="dialog-close" aria-label="閉じる">×</button><p class="eyebrow">A CONTINUOUS ARCHITECTURAL DRAWING</p><h2 id="about-title" data-t="title">設計予測不能化</h2><p data-t="aboutBody">尖点、鞍点、曲率が集中する線。数学的な特異性を有限の曲率へ正則化し、基礎・柱・梁へつなぐ。少数の構成単位の中で、直線と非線形の曲面、非対称の釣り合いを探り続ける。</p><p data-t="aboutBody2">図面全体を上から下へ繰り返し走査し、横位置を1,000〜10,000 Hz、明るさを振幅として逆STFTで再合成する。音と対応する描画フレームを出力時計に合わせて表示する。18人の歩行者と、その一人を追うショットも含まれる。</p><p data-t="aboutControls">構成単位は3まで減らせます。重力荷重図は、仮定した荷重と断面による一次スクリーニングです。接合、地震・風、地盤、施工・法規への適合は未検証で、着工可能性や構造安全性の証明ではありません。実施には建築家・構造設計者による検討が必要です。</p><p class="shortcut-note">SPACE — PAUSE　 R — REGENERATE　 H — HIDE UI　 F — FULLSCREEN</p><a href="https://keigoyoshida.jp" target="_blank" rel="noopener">Keigo Yoshida, 2026</a></dialog>
+  <footer class="statusbar"><div class="run-status"><i id="status-dot"></i><span id="status-label">設計中</span><span id="audio-status">SILENT</span></div><div class="status-count"><span><strong id="structure-count">7</strong> <span data-t="structures">structures</span></span><span class="divider">/</span><span><strong id="stroke-count">—</strong> <span data-t="strokes">strokes</span></span><span class="revision-stat"><span class="divider">/</span><strong id="revision-count">0</strong> <span data-t="revisions">revisions</span></span></div><div class="clock"><span id="elapsed">00:00</span><span class="infinity">∞</span></div></footer>
+  <dialog id="about-dialog" aria-labelledby="about-title"><button id="about-close" class="dialog-close" aria-label="閉じる">×</button><p class="eyebrow">A CONTINUOUS ARCHITECTURAL DRAWING</p><h2 id="about-title" data-t="title">unpredictable instability</h2><p data-t="aboutBody">密度の高い空間設計図が、接続を保ちながらmorphingする。積層する床、吹抜けを巡る階段、開口を持つ壁、特異な曲面と無数の接合。安定した形から、あえて不安定な美しさへ向かう。</p><p data-t="aboutBody2">仮定した荷重・断面による縮約モデルで、変容に伴う負担を追う。モデル上の限界を超えると部材の一部が破断し、直前の形へ少し戻って、異なる方向を探す。これは実際の破壊解析や、現実に建てられることの保証ではない。</p><p data-t="aboutControls">構成単位は3〜100。人物はゆっくり歩き、頭は一つの球として描かれる。図面を上から下へ走査し、1〜10kHzへ音響化する。走査速度のランダム切り替えも、音と同じ位相時計を使う。接合・地震・風・地盤・法規は未検証。</p><p class="shortcut-note">SPACE — PAUSE　 R — REGENERATE　 H — HIDE UI　 F — FULLSCREEN</p><a href="https://keigoyoshida.jp" target="_blank" rel="noopener">Keigo Yoshida, 2026</a></dialog>
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
   <noscript><p class="no-script">この作品を表示するにはJavaScriptを有効にしてください。</p></noscript>
 </body>
